@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Database;
+use App\Repositories\CallReportRepository;
 use App\Support\Exceptions\HttpException;
 use PDO;
 use Throwable;
@@ -134,7 +135,10 @@ final class CustomerMergeService
         'sales_person' => ['column' => 'lsales_person', 'label' => 'sales assignment'],
     ];
 
-    public function __construct(private readonly Database $db)
+    public function __construct(
+        private readonly Database $db,
+        private readonly CallReportRepository $callReports
+    )
     {
     }
 
@@ -295,6 +299,7 @@ final class CustomerMergeService
                 'id' => $mergeId,
             ]);
             $this->writeRequiredMergeAudit($mainId, $userId, $mergeId, $survivorId, $duplicateId, trim($finalName), trim($reason), $transfers, $inventory['financial_totals'], $afterFinancialTotals, $duplicateRequestsMerged);
+            $this->writeMergeSalesReportEntry($mainId, $survivorId, $duplicateId, trim($finalName), $customers[0], $customers[1], trim($reason), $userId);
             $pdo->commit();
             return $after;
         } catch (Throwable $e) {
@@ -306,6 +311,42 @@ final class CustomerMergeService
             }
             throw new HttpException(500, 'Customer merge failed and was rolled back: ' . $e->getMessage());
         }
+    }
+
+    /** @param array<string, mixed> $survivor @param array<string, mixed> $duplicate */
+    private function writeMergeSalesReportEntry(
+        int $mainId,
+        string $survivorId,
+        string $duplicateId,
+        string $finalName,
+        array $survivor,
+        array $duplicate,
+        string $reason,
+        int $userId
+    ): void {
+        $previousSurvivorName = trim((string) ($survivor['lcompany'] ?? '')) ?: $survivorId;
+        $duplicateName = trim((string) ($duplicate['lcompany'] ?? '')) ?: $duplicateId;
+        $survivorName = $previousSurvivorName === $finalName
+            ? $finalName
+            : $previousSurvivorName . ' → ' . $finalName;
+        $senderName = $this->callReports->resolveAccountDisplayName($userId) ?: 'Master User';
+        $body = sprintf(
+            "Customer merge completed.\nMerged customer: %s (%s)\nSurviving customer: %s (%s)\nReason: %s",
+            $duplicateName,
+            $duplicateId,
+            $survivorName,
+            $survivorId,
+            $reason
+        );
+
+        $this->callReports->addContactMessage(
+            $mainId,
+            $survivorId,
+            $userId,
+            $senderName,
+            'master',
+            $body
+        );
     }
 
     private function validateInput(int $mainId, string $survivorId, string $duplicateId, string $finalName, string $reason, string $idempotencyKey): void
