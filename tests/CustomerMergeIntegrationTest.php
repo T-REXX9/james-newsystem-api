@@ -16,7 +16,7 @@ use App\Services\CustomerMergeService;
 $db = new Database(app_config());
 $pdo = $db->pdo();
 $callReports = new App\Repositories\CallReportRepository($db);
-$service = new CustomerMergeService($db, $callReports);
+$service = new CustomerMergeService($db);
 $mainId = 1;
 $stamp = date('YmdHis') . '-' . random_int(1000, 9999);
 $survivor = "MERGE-S-{$stamp}";
@@ -132,36 +132,39 @@ try {
     $result = $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $idempotencyKey, 1);
     $mergeId = (int) $result['merge_id'];
     $assert($result['status'] === 'completed', 'live merge completes');
-    $mergeReport = $pdo->prepare(
-        'SELECT m.body, m.sender_role
-         FROM call_report_messages m
-         INNER JOIN call_report_threads t ON t.id = m.thread_id
-         WHERE t.main_id = :main_id AND t.contact_id = :contact_id
-         ORDER BY m.id DESC LIMIT 1'
-    );
-    $mergeReport->execute(['main_id' => $mainId, 'contact_id' => $survivor]);
-    $mergeReportRow = $mergeReport->fetch(PDO::FETCH_ASSOC);
-    $assert(($mergeReportRow['sender_role'] ?? '') === 'master', 'merge audit is posted by the Master User to Agent Sales Report');
-    $assert(
-        str_contains((string) ($mergeReportRow['body'] ?? ''), "Duplicate {$stamp}")
-            && str_contains((string) ($mergeReportRow['body'] ?? ''), "Merged {$stamp}")
-            && str_contains((string) ($mergeReportRow['body'] ?? ''), 'Reason: Integration test merge'),
-        'Agent Sales Report entry names both customers and preserves the merge reason'
-    );
     $conversation = $callReports->getUnifiedConversation($mainId, $survivor, 1);
     $visibleMergeMessage = array_filter(
         $conversation['messages'] ?? [],
         static fn(array $message): bool => str_contains((string) ($message['body'] ?? ''), 'Customer merge completed.')
     );
-    $assert(count($visibleMergeMessage) === 1, 'merge entry is visible in the unified Agent Sales Report conversation');
-    $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $idempotencyKey, 1);
-    $mergeReportCount = $pdo->prepare(
-        'SELECT COUNT(*) FROM call_report_messages m
-         INNER JOIN call_report_threads t ON t.id = m.thread_id
-         WHERE t.main_id = :main_id AND t.contact_id = :contact_id AND m.body LIKE :marker'
+    $mergeMessage = array_values($visibleMergeMessage)[0] ?? [];
+    $assert(
+        count($visibleMergeMessage) === 1
+            && str_contains((string) ($mergeMessage['body'] ?? ''), "Duplicate {$stamp}")
+            && str_contains((string) ($mergeMessage['body'] ?? ''), "Merged {$stamp}")
+            && str_contains((string) ($mergeMessage['body'] ?? ''), 'Reason: Integration test merge'),
+        'Agent Sales Report shows both customers and merge reason in the unified conversation'
     );
-    $mergeReportCount->execute(['main_id' => $mainId, 'contact_id' => $survivor, 'marker' => '%Customer merge completed.%']);
-    $assert((int) $mergeReportCount->fetchColumn() === 1, 'retrying a completed merge does not duplicate its Agent Sales Report entry');
+    $dailyCallList = (new App\Repositories\DailyCallMonitoringRepository($db))
+        ->getPurchaseMasterList($mainId, '2025-10-01', "Merged {$stamp}", 1);
+    $survivorListRow = current(array_filter(
+        $dailyCallList['items'] ?? [],
+        static fn(array $item): bool => (string) ($item['id'] ?? '') === $survivor
+    )) ?: [];
+    $assert(
+        str_contains((string) ($survivorListRow['latestSalesReportMessage'] ?? ''), 'Customer merge completed.')
+            && str_contains((string) ($survivorListRow['latestSalesReportMessage'] ?? ''), "Duplicate {$stamp}")
+            && str_contains((string) ($survivorListRow['latestSalesReportMessage'] ?? ''), "Merged {$stamp}")
+            && str_contains((string) ($survivorListRow['latestSalesReportMessage'] ?? ''), 'Integration test merge'),
+        'merge entry is shown as the latest Agent Sales Report in the customer list'
+    );
+    $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $idempotencyKey, 1);
+    $conversation = $callReports->getUnifiedConversation($mainId, $survivor, 1);
+    $visibleMergeMessage = array_filter(
+        $conversation['messages'] ?? [],
+        static fn(array $message): bool => str_contains((string) ($message['body'] ?? ''), 'Customer merge completed.')
+    );
+    $assert(count($visibleMergeMessage) === 1, 'retrying a completed merge does not duplicate its Agent Sales Report entry');
 
     $customer = $pdo->prepare('SELECT lcompany, ldeleted FROM tblpatient WHERE lmain_id = :main_id AND lsessionid = :session_id');
     $customer->execute(['main_id' => $mainId, 'session_id' => $survivor]);
@@ -217,19 +220,6 @@ try {
     $retry = $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $idempotencyKey, 1);
     $assert((int) $retry['merge_id'] === $mergeId && $retry['status'] === 'completed', 'completed merge is idempotent');
 } finally {
-    $mergeMessages = $pdo->prepare(
-        'SELECT m.id, m.thread_id
-         FROM call_report_messages m
-         INNER JOIN call_report_threads t ON t.id = m.thread_id
-         WHERE t.main_id = :main_id AND t.contact_id = :contact_id AND m.body LIKE :marker'
-    );
-    $mergeMessages->execute(['main_id' => $mainId, 'contact_id' => $survivor, 'marker' => '%Customer merge completed.%']);
-    foreach ($mergeMessages->fetchAll(PDO::FETCH_ASSOC) as $messageRow) {
-        $pdo->prepare('DELETE FROM tblnotifications WHERE lrefno = :refno')->execute(['refno' => 'call-report-reply:' . $messageRow['id']]);
-        $pdo->prepare('DELETE FROM call_report_messages WHERE id = :id')->execute(['id' => $messageRow['id']]);
-        $pdo->prepare('DELETE FROM call_report_read_states WHERE thread_id = :thread_id')->execute(['thread_id' => $messageRow['thread_id']]);
-        $pdo->prepare('DELETE FROM call_report_threads WHERE id = :id AND is_direct = 1 AND report_body = \'\'')->execute(['id' => $messageRow['thread_id']]);
-    }
     if ($mergeId !== null) {
         $pdo->prepare('DELETE FROM tblaudit_trail WHERE lmain_id = :main_id AND lrefno = :refno')->execute(['main_id' => $mainId, 'refno' => 'merge:' . $mergeId]);
         $pdo->prepare('DELETE FROM customer_merge_transfer_log WHERE merge_id = :merge_id')->execute(['merge_id' => $mergeId]);

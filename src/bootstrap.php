@@ -344,10 +344,9 @@ function app_router(): Router
         $internalChatReactionStore,
         $internalChatTypingStore
     );
-    $callReportRepository = new App\Repositories\CallReportRepository($db);
     $dailyCallMonitoringController = new DailyCallMonitoringController(
         new App\Repositories\DailyCallMonitoringRepository($db),
-        $callReportRepository,
+        new App\Repositories\CallReportRepository($db),
         new App\Repositories\CustomerDatabaseRepository($db),
         new App\Repositories\CustomerRepository($db),
         $mergeRedirects
@@ -417,7 +416,7 @@ function app_router(): Router
     $profitProtectionController = new ProfitProtectionController(new App\Repositories\ProfitProtectionRepository($db));
     $vipTierSettingsController = new VipTierSettingsController(new App\Repositories\VipTierSettingsRepository($db));
     $dailyCallTargetController = new DailyCallTargetController(new App\Repositories\DailyCallTargetRepository($db));
-    $customerMergeService = new App\Services\CustomerMergeService($db, $callReportRepository);
+    $customerMergeService = new App\Services\CustomerMergeService($db);
     $customerDuplicateRequestController = new CustomerDuplicateRequestController($db, $customerMergeService);
     $customerMergeController = new CustomerMergeController($customerMergeService);
     $serverMaintenanceBackupDir = dirname(__DIR__) . '/storage/database-backups';

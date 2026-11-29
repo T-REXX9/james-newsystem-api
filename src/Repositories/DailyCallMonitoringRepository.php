@@ -733,6 +733,34 @@ SQL;
         }
 
         $whereSql = implode(' AND ', $where);
+        $customerMergeSalesReportSql = '';
+        if ($this->hasTable('customer_merge_requests')) {
+            $params['sales_report_merge_main_id'] = $mainId;
+            $customerMergeSalesReportSql = <<<'SQL'
+
+    UNION ALL
+
+    SELECT
+        merge_request.main_id,
+        merge_request.survivor_session_id AS contact_id,
+        CONCAT(
+            'Customer merge completed. Merged customer: ',
+            COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(merge_request.before_snapshot, '$[1].lcompany')), ''), merge_request.duplicate_session_id),
+            ' (', merge_request.duplicate_session_id, '). Surviving customer: ',
+            merge_request.final_company_name, ' (', merge_request.survivor_session_id, '). Reason: ',
+            merge_request.merge_reason
+        ) AS body,
+        merge_request.completed_at AS created_at,
+        COALESCE(NULLIF(TRIM(CONCAT(COALESCE(approver.lfname, ''), ' ', COALESCE(approver.llname, ''))), ''), 'Master User') AS author_name,
+        'Agent Sales Report (Customer Merge)' AS source_label,
+        merge_request.id AS activity_id,
+        2 AS activity_source_order
+    FROM customer_merge_requests merge_request
+    LEFT JOIN tblaccount approver ON approver.lid = merge_request.approved_by
+    WHERE merge_request.main_id = :sales_report_merge_main_id
+      AND merge_request.status = 'completed'
+SQL;
+        }
         /*
          * Aggregate each source into one row per customer-month before deriving
          * trailing metrics.  The previous query counted "later active months"
@@ -936,6 +964,7 @@ sales_report_activity AS (
       AND t.report_deleted_at IS NULL
       AND m.deleted_at IS NULL
       AND TRIM(COALESCE(m.body, '')) <> ''
+{$customerMergeSalesReportSql}
 ),
 latest_sales_report AS (
     SELECT main_id, contact_id, body, created_at, author_name, source_label
@@ -3988,5 +4017,19 @@ SQL;
     private function getRecentOwnerMessages(int $viewerUserId): array
     {
         return [];
+    }
+
+    private function hasTable(string $tableName): bool
+    {
+        try {
+            $stmt = $this->db->pdo()->prepare(
+                'SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table_name LIMIT 1'
+            );
+            $stmt->execute(['table_name' => $tableName]);
+            return (bool) $stmt->fetchColumn();
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }

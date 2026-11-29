@@ -347,6 +347,43 @@ final class CallReportRepository
             ];
         }
 
+        foreach ($this->fetchCompletedCustomerMerges($mainId, $contactId) as $merge) {
+            $decodedBefore = json_decode((string) ($merge['before_snapshot'] ?? ''), true);
+            $before = is_array($decodedBefore) ? $decodedBefore : [];
+            $survivorSnapshot = is_array($before[0] ?? null) ? $before[0] : [];
+            $duplicateSnapshot = is_array($before[1] ?? null) ? $before[1] : [];
+            $previousSurvivorName = trim((string) ($survivorSnapshot['lcompany'] ?? '')) ?: $contactId;
+            $duplicateName = trim((string) ($duplicateSnapshot['lcompany'] ?? '')) ?: (string) $merge['duplicate_session_id'];
+            $finalName = trim((string) ($merge['final_company_name'] ?? '')) ?: $previousSurvivorName;
+            $survivorName = $previousSurvivorName === $finalName
+                ? $finalName
+                : $previousSurvivorName . ' renamed to ' . $finalName;
+            $authorId = (string) ($merge['approved_by'] ?? '');
+            $messages[] = [
+                'id' => 'merge:' . (string) ($merge['id'] ?? ''),
+                'thread_id' => '',
+                'contact_id' => $contactId,
+                'kind' => 'staff_comment',
+                'sender_user_id' => $authorId,
+                'sender_name' => (string) ($merge['approved_by_name'] ?? 'Master User'),
+                'sender_role' => 'master',
+                'body' => sprintf(
+                    "Customer merge completed.\nMerged customer: %s (%s)\nSurviving customer: %s (%s)\nReason: %s",
+                    $duplicateName,
+                    (string) ($merge['duplicate_session_id'] ?? ''),
+                    $survivorName,
+                    $contactId,
+                    trim((string) ($merge['merge_reason'] ?? ''))
+                ),
+                'attachment_url' => null,
+                'attachment_mime' => null,
+                'created_at' => (string) ($merge['completed_at'] ?? ''),
+                'is_from_current_user' => $authorId !== '' && (int) $authorId === $viewerUserId,
+                'is_from_master' => true,
+                'replyable' => false,
+            ];
+        }
+
         usort($messages, static function (array $left, array $right): int {
             $timeCmp = strcmp((string) ($left['created_at'] ?? ''), (string) ($right['created_at'] ?? ''));
             if ($timeCmp !== 0) {
@@ -1387,6 +1424,31 @@ SQL;
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute(['main_id' => $mainId, 'contact_id' => $contactId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function fetchCompletedCustomerMerges(int $mainId, string $contactId): array
+    {
+        try {
+            $stmt = $this->db->pdo()->prepare(
+                'SELECT merge_request.id, merge_request.duplicate_session_id,
+                        merge_request.final_company_name, merge_request.merge_reason,
+                        merge_request.before_snapshot, merge_request.approved_by,
+                        merge_request.completed_at,
+                        COALESCE(NULLIF(TRIM(CONCAT(COALESCE(approver.lfname, \'\'), \' \', COALESCE(approver.llname, \'\'))), \'\'), \'Master User\') AS approved_by_name
+                 FROM customer_merge_requests merge_request
+                 LEFT JOIN tblaccount approver ON approver.lid = merge_request.approved_by
+                 WHERE merge_request.main_id = :main_id
+                   AND merge_request.survivor_session_id = :contact_id
+                   AND merge_request.status = \'completed\'
+                 ORDER BY merge_request.completed_at ASC, merge_request.id ASC'
+            );
+            $stmt->execute(['main_id' => $mainId, 'contact_id' => $contactId]);
+            return $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        } catch (\Throwable) {
+            // Existing sales reports remain readable on accounts without the merge migration.
+            return [];
+        }
     }
 
     private function normalizeLegacyAttachmentUrl(string $attachment): ?string
