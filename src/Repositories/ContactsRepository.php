@@ -28,7 +28,7 @@ final class ContactsRepository
         $countSql = <<<SQL
 SELECT COUNT(*) as total
 FROM tblpatient
-WHERE lmain_id = :main_id
+WHERE lmain_id = :main_id AND COALESCE(ldeleted, 0) = 0
 SQL;
         $countStmt = $this->db->pdo()->prepare($countSql);
         $countStmt->execute(['main_id' => $mainId]);
@@ -65,7 +65,7 @@ SELECT
     ltitle AS title,
     0 AS is_deleted
 FROM tblpatient
-WHERE lmain_id = :main_id
+WHERE lmain_id = :main_id AND COALESCE(ldeleted, 0) = 0
 ORDER BY lcompany ASC
 LIMIT :limit OFFSET :offset
 SQL;
@@ -130,7 +130,7 @@ SELECT
     ltitle AS title,
     0 AS is_deleted
 FROM tblpatient
-WHERE lmain_id = :main_id AND CAST(lsessionid AS CHAR) = :id
+WHERE lmain_id = :main_id AND CAST(lsessionid AS CHAR) = :id AND COALESCE(ldeleted, 0) = 0
 LIMIT 1
 SQL;
 

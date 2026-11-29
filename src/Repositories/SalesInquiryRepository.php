@@ -43,6 +43,7 @@ final class SalesInquiryRepository
             'offset' => $offset,
         ];
         $where = ['iq.lmain_id = :main_id'];
+        $where[] = "NOT EXISTS (SELECT 1 FROM tblpatient deleted_customer WHERE deleted_customer.lmain_id = iq.lmain_id AND deleted_customer.lsessionid = iq.lcustomerid AND COALESCE(deleted_customer.ldeleted, 0) = 1)";
         if ($contactId !== '') {
             $where[] = 'iq.lcustomerid = :contact_id';
             $params['contact_id'] = $contactId;
@@ -352,6 +353,12 @@ LEFT JOIN tblpatient assigned_customer
    AND COALESCE(assigned_customer.ldeleted, 0) = 0
 WHERE iq.lmain_id = :main_id
   AND iq.lrefno = :inquiry_refno
+  AND NOT EXISTS (
+      SELECT 1 FROM tblpatient deleted_customer
+      WHERE deleted_customer.lmain_id = iq.lmain_id
+        AND deleted_customer.lsessionid = iq.lcustomerid
+        AND COALESCE(deleted_customer.ldeleted, 0) = 1
+  )
 LIMIT 1
 SQL;
         $stmt = $this->db->pdo()->prepare($sql);
@@ -1779,6 +1786,7 @@ FROM tblpatient p
 LEFT JOIN tblaccount acc ON acc.lid = p.lsales_person AND COALESCE(acc.lstatus, 0) = 1
 WHERE p.lmain_id = :main_id
   AND p.lsessionid = :contact_id
+  AND COALESCE(p.ldeleted, 0) = 0
 LIMIT 1
 SQL;
         $stmt = $this->db->pdo()->prepare($sql);

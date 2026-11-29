@@ -52,6 +52,11 @@ $pdo->exec('CREATE TABLE tbltransaction (
     lcancel INTEGER,
     IsInquiry INTEGER
 )');
+$pdo->exec('CREATE TABLE tblpatient (
+    lmain_id INTEGER,
+    lsessionid TEXT,
+    ldeleted INTEGER DEFAULT 0
+)');
 
 $today = (new DateTimeImmutable('today'))->format('Y-m-d');
 $pdo->prepare('INSERT INTO tblinquiry VALUES
@@ -68,6 +73,9 @@ $pdo->exec('INSERT INTO tbltransaction VALUES
     (3, 2, "order-3", "inq-other-tenant", 0, 0),
     (4, 1, "legacy-order", "", 0, 1),
     (5, 1, "legacy-flagged-order", "inq-legacy-flag", 0, 1)');
+$pdo->exec('INSERT INTO tblpatient VALUES
+    (1, "C-1", 0), (1, "C-2", 0), (1, "C-3", 0),
+    (1, "C-4", 0), (1, "C-5", 0), (1, "C-6", 0)');
 
 $property = (new ReflectionClass($db))->getProperty('pdo');
 $property->setValue($db, $pdo);

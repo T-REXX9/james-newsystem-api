@@ -72,7 +72,7 @@ final class FreightChargesRepository
             // Match customer names for text-based searches.
             if (!$isReferenceLike) {
                 $params['search_customer'] = $searchLike;
-                $searchParts[] = 'COALESCE(deb.lcustomer_lname, "") LIKE :search_customer';
+                $searchParts[] = '(NOT EXISTS (SELECT 1 FROM tblpatient deleted_customer WHERE deleted_customer.lmain_id = deb.lmain_id AND deleted_customer.lsessionid = deb.lcustomer AND COALESCE(deleted_customer.ldeleted, 0) = 1) AND COALESCE(deb.lcustomer_lname, "") LIKE :search_customer)';
             }
 
             $where[] = '(' . implode(' OR ', $searchParts) . ')';
@@ -115,7 +115,12 @@ SELECT
     COALESCE(deb.lrefno, '') AS lrefno,
     COALESCE(deb.ldm_no, '') AS ldm_no,
     COALESCE(deb.lcustomer, '') AS lcustomer,
-    COALESCE(deb.lcustomer_lname, '') AS lcustomer_lname,
+    CASE WHEN EXISTS (
+        SELECT 1 FROM tblpatient deleted_customer
+        WHERE deleted_customer.lmain_id = deb.lmain_id
+          AND deleted_customer.lsessionid = deb.lcustomer
+          AND COALESCE(deleted_customer.ldeleted, 0) = 1
+    ) THEN '' ELSE COALESCE(deb.lcustomer_lname, '') END AS lcustomer_lname,
     COALESCE(deb.lmain_id, '') AS lmain_id,
     COALESCE(deb.luserid, '') AS luserid,
     COALESCE(deb.ldate, '') AS ldate,
@@ -179,7 +184,12 @@ SELECT
     lid,
     COALESCE(lrefno, '') AS lrefno,
     COALESCE(ldm_no, '') AS ldm_no,
-    COALESCE(lcustomer_lname, '') AS lcustomer_lname,
+    CASE WHEN EXISTS (
+        SELECT 1 FROM tblpatient deleted_customer
+        WHERE deleted_customer.lmain_id = tbldebit_memo.lmain_id
+          AND deleted_customer.lsessionid = tbldebit_memo.lcustomer
+          AND COALESCE(deleted_customer.ldeleted, 0) = 1
+    ) THEN '' ELSE COALESCE(lcustomer_lname, '') END AS lcustomer_lname,
     COALESCE(ltrackingno, '') AS ltrackingno,
     COALESCE(linvoice_no, '') AS linvoice_no
 FROM tbldebit_memo
@@ -221,7 +231,9 @@ SELECT
     COALESCE(deb.lrefno, '') AS lrefno,
     COALESCE(deb.ldm_no, '') AS ldm_no,
     COALESCE(deb.lcustomer, '') AS lcustomer,
-    COALESCE(NULLIF(deb.lcustomer_lname, ''), pat.lcompany, '') AS lcustomer_lname,
+    CASE WHEN COALESCE(pat.ldeleted, 0) = 1 THEN ''
+         ELSE COALESCE(NULLIF(deb.lcustomer_lname, ''), pat.lcompany, '')
+    END AS lcustomer_lname,
     COALESCE(deb.ldate, '') AS ldate,
     COALESCE(deb.lcurier_name, '') AS lcurier_name,
     COALESCE(deb.ltrackingno, '') AS ltrackingno,
@@ -1078,7 +1090,7 @@ SQL;
     private function getCustomerBySession(string $sessionId): ?array
     {
         $stmt = $this->db->pdo()->prepare(
-            'SELECT lsessionid, lcompany FROM tblpatient WHERE lsessionid = :session_id ORDER BY lid DESC LIMIT 1'
+            'SELECT lsessionid, lcompany FROM tblpatient WHERE lsessionid = :session_id AND COALESCE(ldeleted, 0) = 0 ORDER BY lid DESC LIMIT 1'
         );
         $stmt->execute(['session_id' => $sessionId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);

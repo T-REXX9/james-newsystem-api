@@ -66,6 +66,11 @@ Minimal framework-free API to replace Supabase reads/writes with direct MySQL ac
    - Apply `migrations/062_customer_merge_workflow.sql` before enabling the
      Duplicate Customers page. It creates the transactional merge request,
      transfer-log, redirect, and customer-retirement fields used by Phase 2.
+   - Apply `migrations/079_make_customer_merge_references_transactional.sql`
+     before enabling customer merges on databases with legacy MyISAM tables.
+     It converts `tbladjustment` and `tblcustomer_logs` to InnoDB so their
+     customer references can move atomically with the merge.
+     Example: `mysql -u root topnotch < migrations/079_make_customer_merge_references_transactional.sql`
    - Run `php tests/CustomerWorkflowDatabaseTest.php` for the temporary-table
      customer request/history/recovery regression checks (no persistent business writes).
    - Run `php tests/CustomerMergeIntegrationTest.php` against a staging database

@@ -104,7 +104,7 @@ final class AccountsReceivableRepository
             $stmt = $this->db->pdo()->prepare(
                 'SELECT lsessionid, lpatient_code, lcompany
                  FROM tblpatient
-                 WHERE lmain_id = :main_id AND lsessionid = :session_id
+                 WHERE lmain_id = :main_id AND lsessionid = :session_id AND COALESCE(ldeleted, 0) = 0
                  ORDER BY lid DESC
                  LIMIT 1'
             );
@@ -124,6 +124,7 @@ SELECT lsessionid, lpatient_code, lcompany
 FROM tblpatient
 WHERE lmain_id = :main_id
   AND lstatus = 1
+  AND COALESCE(ldeleted, 0) = 0
 SQL;
         if ($normalizedDebtType !== 'All') {
             $sql .= ' AND ldebt_type = :debt_type';

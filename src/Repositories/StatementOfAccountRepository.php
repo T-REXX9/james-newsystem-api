@@ -29,6 +29,7 @@ SELECT
 FROM tblpatient p
 WHERE p.lmain_id = :main_id
   AND COALESCE(p.lstatus, 0) = 1
+  AND COALESCE(p.ldeleted, 0) = 0
 SQL;
             $params['main_id'] = $mainId;
         } else {
@@ -40,6 +41,7 @@ SELECT
     COALESCE(NULLIF(TRIM(p.lstatus), ''), '') AS status
 FROM tblpatient p
 WHERE COALESCE(p.lstatus, 0) = 1
+  AND COALESCE(p.ldeleted, 0) = 0
 SQL;
         }
 
@@ -299,7 +301,7 @@ SQL;
     private function findCustomerBySession(string $sessionId): ?array
     {
         $stmt = $this->db->pdo()->prepare(
-            'SELECT * FROM tblpatient WHERE lsessionid = :session_id ORDER BY lid DESC LIMIT 1'
+            'SELECT * FROM tblpatient WHERE lsessionid = :session_id AND COALESCE(ldeleted, 0) = 0 ORDER BY lid DESC LIMIT 1'
         );
         $stmt->execute(['session_id' => $sessionId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);

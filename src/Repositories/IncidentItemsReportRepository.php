@@ -202,7 +202,7 @@ SELECT
     COALESCE(NULLIF(customer.lcompany, ''), incident_report_items.contact_id, 'Unknown customer') AS customer_name,
     LEFT(COALESCE(incident_report_items.issue_summary, ''), 160) AS summary
 FROM incident_report_items
-LEFT JOIN tblpatient customer ON customer.lsessionid = incident_report_items.contact_id
+LEFT JOIN tblpatient customer ON customer.lsessionid = incident_report_items.contact_id AND COALESCE(customer.ldeleted, 0) = 0
 LEFT JOIN incident_reports ir ON ir.id = incident_report_items.incident_report_id
 WHERE {$whereSql}
 ORDER BY incident_report_items.created_at DESC, incident_report_items.id DESC
@@ -283,7 +283,7 @@ SELECT
         )
     ) AS item_incident_count
 FROM incident_reports ir
-LEFT JOIN tblpatient customer ON customer.lsessionid = ir.contact_id
+LEFT JOIN tblpatient customer ON customer.lsessionid = ir.contact_id AND COALESCE(customer.ldeleted, 0) = 0
 LEFT JOIN incident_report_items iri
   ON iri.main_id = ir.main_id AND iri.incident_report_id = ir.id
 LEFT JOIN incident_return_actions ira
@@ -486,7 +486,7 @@ FROM (
         COALESCE(NULLIF(customer.lcompany, ''), iri.contact_id, 'Unknown customer') AS customer_name,
         ir.ir_number AS incident_report_number
     FROM incident_report_items iri
-    LEFT JOIN tblpatient customer ON customer.lsessionid = iri.contact_id
+    LEFT JOIN tblpatient customer ON customer.lsessionid = iri.contact_id AND COALESCE(customer.ldeleted, 0) = 0
     LEFT JOIN incident_reports ir ON ir.id = iri.incident_report_id
 ) incident_report_items
 WHERE {$whereSql}

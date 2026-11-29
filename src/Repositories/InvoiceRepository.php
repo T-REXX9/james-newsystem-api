@@ -1528,6 +1528,7 @@ SQL);
              FROM tblpatient
              WHERE lmain_id = :main_id
                AND lsessionid = :contact_id
+               AND COALESCE(ldeleted, 0) = 0
              LIMIT 1'
         );
         $stmt->execute([

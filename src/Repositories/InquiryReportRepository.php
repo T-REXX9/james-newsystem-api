@@ -28,6 +28,7 @@ SELECT
 FROM tblpatient p
 WHERE p.lmain_id = :main_id
   AND COALESCE(p.lstatus, 0) = 1
+  AND COALESCE(p.ldeleted, 0) = 0
 SQL;
 
         $params = ['main_id' => (string) $mainId];
@@ -77,6 +78,7 @@ SQL;
             'COALESCE(iq.IsCancel, 0) = 0',
             'iq.ldate >= :date_from',
             'iq.ldate <= :date_to',
+            "NOT EXISTS (SELECT 1 FROM tblpatient deleted_customer WHERE deleted_customer.lmain_id = iq.lmain_id AND deleted_customer.lsessionid = iq.lcustomerid AND COALESCE(deleted_customer.ldeleted, 0) = 1)",
         ];
         $params = [
             'main_id' => (string) $mainId,

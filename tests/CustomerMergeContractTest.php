@@ -14,6 +14,7 @@ require __DIR__ . '/../src/Support/CustomerMergeRedirectResolver.php';
 use App\Support\CustomerMergeRedirectResolver;
 
 $migration = file_get_contents(__DIR__ . '/../migrations/062_customer_merge_workflow.sql');
+$transactionalReferencesMigration = file_get_contents(__DIR__ . '/../migrations/079_make_customer_merge_references_transactional.sql');
 $service = file_get_contents(__DIR__ . '/../src/Services/CustomerMergeService.php');
 $controller = file_get_contents(__DIR__ . '/../src/Controllers/CustomerDuplicateRequestController.php');
 $workflowController = file_get_contents(__DIR__ . '/../src/Controllers/CustomerWorkflowController.php');
@@ -25,6 +26,11 @@ $frontendEntry = file_get_contents(__DIR__ . '/../../james-newsystem/App.tsx');
 foreach (['customer_merge_requests', 'customer_merge_transfer_log', 'customer_merge_redirects', 'field_decisions', 'preview_checksum'] as $needle) {
     if (!is_string($migration) || !str_contains($migration, $needle)) {
         throw new RuntimeException("Migration is missing {$needle}.");
+    }
+}
+foreach (['tbladjustment', 'tblcustomer_logs', 'ENGINE=InnoDB'] as $needle) {
+    if (!is_string($transactionalReferencesMigration) || !str_contains($transactionalReferencesMigration, $needle)) {
+        throw new RuntimeException("Transactional reference migration is missing {$needle}.");
     }
 }
 foreach (['beginTransaction', 'FOR UPDATE', 'rollBack', 'customer_merge_redirects', 'MERGE CUSTOMER RECORDS', 'INFORMATION_SCHEMA.COLUMNS'] as $needle) {

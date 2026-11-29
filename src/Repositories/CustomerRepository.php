@@ -174,6 +174,18 @@ SQL;
             return $customer;
         }
 
+        $deletedCustomer = $this->db->pdo()->prepare(
+            'SELECT 1 FROM tblpatient
+             WHERE lmain_id = :main_id
+               AND lsessionid = :session_id
+               AND COALESCE(ldeleted, 0) = 1
+             LIMIT 1'
+        );
+        $deletedCustomer->execute(['main_id' => $mainId, 'session_id' => $sessionId]);
+        if ($deletedCustomer->fetchColumn()) {
+            return null;
+        }
+
         $invoicePosted = PostedSalesDocumentSql::invoiceIsPosted('inv');
         $receiptPosted = PostedSalesDocumentSql::deliveryReceiptIsPosted('dr');
         $statement = $this->db->pdo()->prepare(<<<SQL
@@ -331,9 +343,25 @@ FROM (
         'INVOICE' AS source_type,
         COALESCE(inv.lstatus, '') AS source_status,
         inv.lrefno AS source_refno,
+        item.lid AS source_item_id,
         inv.linvoice_no AS source_no,
         inv.ldate,
-        COALESCE(inv.created_at, '') AS created_at,
+        COALESCE(
+            NULLIF(CAST(inv.created_at AS CHAR), '0000-00-00 00:00:00'),
+            (
+                SELECT ledger.created_at
+                FROM tblledger ledger
+                WHERE ledger.lmainid = inv.lmain_id
+                  AND ledger.lcustomerid = inv.lcustomerid
+                  AND ledger.lrefno = inv.lrefno
+                  AND LOWER(TRIM(COALESCE(ledger.lref_name, ''))) = 'invoice'
+                  AND LOWER(TRIM(COALESCE(ledger.ltype, ''))) = 'debit'
+                  AND ledger.created_at IS NOT NULL
+                ORDER BY ledger.lid DESC
+                LIMIT 1
+            ),
+            ''
+        ) AS created_at,
         item.litemcode,
         item.lpartno,
         item.ldesc,
@@ -351,9 +379,25 @@ FROM (
         'ORDER_SLIP' AS source_type,
         COALESCE(dr.lstatus, '') AS source_status,
         dr.lrefno AS source_refno,
+        dri.lid AS source_item_id,
         dr.linvoice_no AS source_no,
         dr.ldate,
-        COALESCE(dr.created_at, '') AS created_at,
+        COALESCE(
+            NULLIF(CAST(dr.created_at AS CHAR), '0000-00-00 00:00:00'),
+            (
+                SELECT ledger.created_at
+                FROM tblledger ledger
+                WHERE ledger.lmainid = dr.lmain_id
+                  AND ledger.lcustomerid = dr.lcustomerid
+                  AND ledger.lrefno = dr.lrefno
+                  AND LOWER(TRIM(COALESCE(ledger.lref_name, ''))) IN ('order slip', 'order_slip')
+                  AND LOWER(TRIM(COALESCE(ledger.ltype, ''))) = 'debit'
+                  AND ledger.created_at IS NOT NULL
+                ORDER BY ledger.lid DESC
+                LIMIT 1
+            ),
+            ''
+        ) AS created_at,
         dri.litemcode,
         dri.lpartno,
         dri.ldesc,
@@ -367,7 +411,7 @@ FROM (
 ) src
 WHERE 1=1
 {$filters}
-ORDER BY src.ldate DESC, src.source_type ASC
+ORDER BY src.ldate DESC, src.source_type ASC, src.source_refno ASC, src.source_item_id ASC
 {$paginationSql}
 SQL;
 
@@ -914,6 +958,8 @@ SQL;
             (float) $vipConfig['one_time_discount_threshold'],
             (float) $vipConfig['unlimited_discount_threshold']
         );
+        $vipSilverDiscountRedeemedMonths = (new VipDocumentDiscountRepository($this->db))
+            ->redeemedSilverBenefitMonths($mainId, $sessionId);
         $discountCode = $this->recordQualifiedDiscountCode(
             $mainId,
             $sessionId,

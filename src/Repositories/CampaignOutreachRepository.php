@@ -373,6 +373,7 @@ SELECT
     lmobile AS mobile
 FROM tblpatient
 WHERE lsessionid IN ($placeholders)
+  AND COALESCE(ldeleted, 0) = 0
 SQL;
 
             $stmt = $this->db->pdo()->prepare($clientSql);

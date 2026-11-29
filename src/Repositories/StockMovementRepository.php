@@ -184,7 +184,7 @@ SQL;
 SELECT COUNT(*) AS total
 FROM {$movementSourceSql} inv
 INNER JOIN tblinventory_item itm ON itm.lsession = inv.linvent_id
-LEFT JOIN tblpatient p ON p.lsessionid = inv.lcustomer_id
+LEFT JOIN tblpatient p ON p.lsessionid = inv.lcustomer_id AND p.lmain_id = itm.lmain_id AND COALESCE(p.ldeleted, 0) = 0
 LEFT JOIN tblsupplier s ON s.lrefno = inv.lsupplier_id
 LEFT JOIN tblpurchase_order po ON po.lrefno = inv.lrefno AND po.lmain_id = itm.lmain_id
 LEFT JOIN tbldelivery_receipt dr ON dr.lrefno = inv.lrefno AND CAST(COALESCE(dr.lmain_id, 0) AS SIGNED) = itm.lmain_id
@@ -266,7 +266,7 @@ SELECT
     END, '') AS document_status
 FROM {$movementSourceSql} inv
 INNER JOIN tblinventory_item itm ON itm.lsession = inv.linvent_id
-LEFT JOIN tblpatient p ON p.lsessionid = inv.lcustomer_id
+LEFT JOIN tblpatient p ON p.lsessionid = inv.lcustomer_id AND p.lmain_id = itm.lmain_id AND COALESCE(p.ldeleted, 0) = 0
 LEFT JOIN tblsupplier s ON s.lrefno = inv.lsupplier_id
 LEFT JOIN tblpurchase_order po ON po.lrefno = inv.lrefno AND po.lmain_id = itm.lmain_id
 LEFT JOIN tblbranchinventory_transferlist tr ON tr.lrefno = inv.lrefno AND CAST(COALESCE(tr.lmain_id, 0) AS SIGNED) = itm.lmain_id

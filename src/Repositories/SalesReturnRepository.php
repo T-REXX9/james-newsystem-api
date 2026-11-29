@@ -39,7 +39,7 @@ final class SalesReturnRepository
 
     private function getCustomerName(\PDO $pdo, string $customerId): string
     {
-        $stmt = $pdo->prepare('SELECT COALESCE(lcompany, "") FROM tblpatient WHERE lsessionid = :sid LIMIT 1');
+        $stmt = $pdo->prepare('SELECT COALESCE(lcompany, "") FROM tblpatient WHERE lsessionid = :sid AND COALESCE(ldeleted, 0) = 0 LIMIT 1');
         $stmt->execute(['sid' => $customerId]);
         return (string) ($stmt->fetchColumn() ?: 'Unknown Customer');
     }
@@ -49,7 +49,7 @@ final class SalesReturnRepository
         if (trim($customerId) === '') {
             throw new RuntimeException('Select a valid customer to determine tax type.');
         }
-        $stmt = $pdo->prepare('SELECT COALESCE(lvat_type, "") FROM tblpatient WHERE lsessionid = :sid AND CAST(COALESCE(lmain_id, 0) AS SIGNED) = :main_id LIMIT 1');
+        $stmt = $pdo->prepare('SELECT COALESCE(lvat_type, "") FROM tblpatient WHERE lsessionid = :sid AND CAST(COALESCE(lmain_id, 0) AS SIGNED) = :main_id AND COALESCE(ldeleted, 0) = 0 LIMIT 1');
         $stmt->execute(['sid' => $customerId, 'main_id' => $mainId]);
         $storedVatType = $stmt->fetchColumn();
         if ($storedVatType === false) {

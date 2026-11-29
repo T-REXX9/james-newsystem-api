@@ -56,7 +56,7 @@ final class CustomerMergeService
         'tblpurchase_order' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'Receiving purchase orders'],
         'tblspecial_price' => ['column' => 'lpatient_refno', 'mode' => 'session', 'label' => 'Customer special prices'],
         'call_report_threads' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report threads'],
-        'call_report_contact_read_states' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report read states'],
+        'call_report_contact_read_states' => ['column' => 'contact_id', 'mode' => 'merge_read_state', 'label' => 'Call report read states'],
         'call_report_deletion_audits' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report deletion audits'],
         'customer_requests' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Customer requests'],
         'daily_call_claims' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Daily call claims'],
@@ -67,6 +67,8 @@ final class CustomerMergeService
         'tblcall_dial_requests' => ['column' => 'lcustomer_id', 'mode' => 'patient_lid', 'label' => 'Call dial requests'],
         'tblpatient_duplicate_request' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Legacy duplicate requests'],
         'tblinventory_logs' => ['column' => 'lcustomer_id', 'mode' => 'session', 'label' => 'Inventory movement history'],
+        'daily_call_do_not_contact_flags' => ['column' => 'contact_id', 'mode' => 'merge_dnc_flag', 'label' => 'Daily call do-not-contact flags'],
+        'tblvip_document_discount' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'VIP document discounts'],
         'tlbCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
         // Some installations corrected the legacy table-name typo.
         'tblCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
@@ -477,6 +479,63 @@ final class CustomerMergeService
         $column = $entry['column'];
         $mode = (string) ($entry['mode'] ?? 'session');
         $scopeColumn = $entry['scope_column'] ?? null;
+        if ($mode === 'merge_dnc_flag') {
+            $pdo = $this->db->pdo();
+            $sourceStmt = $pdo->prepare('SELECT reason FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id = :source FOR UPDATE');
+            $sourceStmt->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            $sourceReason = $sourceStmt->fetchColumn();
+            if ($sourceReason === false) {
+                return 0;
+            }
+            $targetStmt = $pdo->prepare('SELECT reason FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id = :target FOR UPDATE');
+            $targetStmt->execute(['main_id' => $mainId, 'target' => (string) $survivor['lsessionid']]);
+            $targetReason = $targetStmt->fetchColumn();
+            if ($targetReason === false) {
+                $update = $pdo->prepare('UPDATE daily_call_do_not_contact_flags SET contact_id = :target WHERE main_id = :main_id AND contact_id = :source');
+                $update->execute(['target' => (string) $survivor['lsessionid'], 'main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+                return $update->rowCount();
+            }
+            $sourceReason = trim((string) $sourceReason);
+            $targetReason = trim((string) $targetReason);
+            $combinedReason = $targetReason === '' ? $sourceReason
+                : ($sourceReason === '' || str_contains($targetReason, $sourceReason) ? $targetReason : $targetReason . "\n" . $sourceReason);
+            $update = $pdo->prepare('UPDATE daily_call_do_not_contact_flags SET reason = :reason WHERE main_id = :main_id AND contact_id = :target');
+            $update->execute(['reason' => $combinedReason !== '' ? $combinedReason : null, 'main_id' => $mainId, 'target' => (string) $survivor['lsessionid']]);
+            $delete = $pdo->prepare('DELETE FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id = :source');
+            $delete->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            return 1;
+        }
+        if ($mode === 'merge_read_state') {
+            $pdo = $this->db->pdo();
+            $lock = $pdo->prepare('SELECT user_id FROM call_report_contact_read_states WHERE main_id = :main_id AND contact_id IN (:source, :target) FOR UPDATE');
+            $lock->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid'], 'target' => (string) $survivor['lsessionid']]);
+            $sourceCount = $pdo->prepare('SELECT COUNT(*) FROM call_report_contact_read_states WHERE main_id = :main_id AND contact_id = :source');
+            $sourceCount->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            $rowsToTransfer = (int) $sourceCount->fetchColumn();
+            if ($rowsToTransfer === 0) {
+                return 0;
+            }
+            $mergeExisting = $pdo->prepare(
+                'UPDATE call_report_contact_read_states target
+                 INNER JOIN call_report_contact_read_states source
+                   ON source.main_id = target.main_id AND source.user_id = target.user_id
+                 SET target.last_read_at = GREATEST(target.last_read_at, source.last_read_at)
+                 WHERE target.main_id = :main_id AND target.contact_id = :target
+                   AND source.contact_id = :source'
+            );
+            $mergeExisting->execute(['main_id' => $mainId, 'target' => (string) $survivor['lsessionid'], 'source' => (string) $duplicate['lsessionid']]);
+            $deleteDuplicates = $pdo->prepare(
+                'DELETE source FROM call_report_contact_read_states source
+                 INNER JOIN call_report_contact_read_states target
+                   ON target.main_id = source.main_id AND target.user_id = source.user_id
+                 WHERE source.main_id = :main_id AND source.contact_id = :source
+                   AND target.contact_id = :target'
+            );
+            $deleteDuplicates->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid'], 'target' => (string) $survivor['lsessionid']]);
+            $repoint = $pdo->prepare('UPDATE call_report_contact_read_states SET contact_id = :target WHERE main_id = :main_id AND contact_id = :source');
+            $repoint->execute(['target' => (string) $survivor['lsessionid'], 'main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            return $rowsToTransfer;
+        }
         $scope = $this->tenantScopePredicate($table, $column, $mode, is_string($scopeColumn) ? $scopeColumn : null);
         if ($mode === 'json_contact') {
             $sql = "UPDATE `{$table}` SET `{$column}` = JSON_SET(`{$column}`, '$.contact_id', :target) WHERE JSON_VALID(`{$column}`) AND JSON_UNQUOTE(JSON_EXTRACT(`{$column}`, '$.contact_id')) = :source{$scope}";

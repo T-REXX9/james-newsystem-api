@@ -56,6 +56,13 @@ LEFT JOIN (
   ON COALESCE(i.lpartno, '') <> ''
  AND inv_by_part.lpartno = i.lpartno
 WHERE tr.lmain_id = :main_id
+  AND EXISTS (
+    SELECT 1
+    FROM tblpatient active_customer
+    WHERE active_customer.lmain_id = tr.lmain_id
+      AND active_customer.lsessionid = tr.lcustomerid
+      AND COALESCE(active_customer.ldeleted, 0) = 0
+  )
   AND (
     COALESCE(i.lremark, '') = 'ProductCreated'
     OR (

@@ -101,7 +101,7 @@ final class CallSystemRepository implements CallSystemRepositoryInterface
                     p.lstatus, p.ldebt_type
              FROM tblpatient p
              LEFT JOIN tblcontact_person cp ON cp.lrefno = p.lsessionid
-             WHERE p.lmain_id = :main_id{$contactFilter}
+             WHERE p.lmain_id = :main_id AND COALESCE(p.ldeleted, 0) = 0{$contactFilter}
              ORDER BY CASE WHEN COALESCE(p.lstatus, 1) = 4 OR LOWER(TRIM(COALESCE(p.ldebt_type, 'Good'))) = 'bad' THEN 0 ELSE 1 END,
                       p.lid ASC"
         );
@@ -132,7 +132,7 @@ final class CallSystemRepository implements CallSystemRepositoryInterface
         $stmt = $this->db->pdo()->prepare(
             "SELECT CASE WHEN COALESCE(lstatus, 1) = 4 OR LOWER(TRIM(COALESCE(ldebt_type, 'Good'))) = 'bad' THEN 1 ELSE 0 END
              FROM tblpatient
-             WHERE lmain_id = :main_id AND lid = :customer_id
+             WHERE lmain_id = :main_id AND lid = :customer_id AND COALESCE(ldeleted, 0) = 0
              LIMIT 1"
         );
         $stmt->execute(['main_id' => $mainId, 'customer_id' => $customerId]);
@@ -463,6 +463,7 @@ final class CallSystemRepository implements CallSystemRepositoryInterface
                  FROM tblpatient p
                  INNER JOIN tblaccount a ON a.lid = p.lencoded_by
                  WHERE ' . implode(' AND ', $prospectConditions) . '
+                   AND COALESCE(p.ldeleted, 0) = 0
                  ORDER BY p.ldatetime DESC, p.lid DESC'
             );
             $prospectStmt->execute($prospectParams);

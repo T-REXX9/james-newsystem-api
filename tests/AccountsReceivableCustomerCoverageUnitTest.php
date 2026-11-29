@@ -32,7 +32,8 @@ $pdo->exec('CREATE TABLE tblpatient (
     lcompany TEXT,
     lmain_id INTEGER,
     lstatus INTEGER,
-    ldebt_type TEXT
+    ldebt_type TEXT,
+    ldeleted INTEGER DEFAULT 0
 )');
 $pdo->exec('CREATE TABLE tblledger (
     lid INTEGER PRIMARY KEY,
@@ -92,6 +93,22 @@ for ($index = 1; $index <= 1005; $index++) {
         'invoice_refno' => $reference,
     ]);
 }
+
+$customerInsert->execute([
+    'lid' => 2000,
+    'session_id' => 'deleted-customer',
+    'code' => 'C-DELETED',
+    'company' => 'Deleted Company',
+    'debt_type' => 'Good',
+]);
+$pdo->exec('UPDATE tblpatient SET ldeleted = 1 WHERE lid = 2000');
+$ledgerInsert->execute([
+    'lid' => 2000,
+    'customer_id' => 'deleted-customer',
+    'refno' => 'invoice-deleted',
+    'reference' => 'INV-DELETED',
+    'occurred_at' => '2026-08-01 12:00:00',
+]);
 
 $repository = new AccountsReceivableRepository($database);
 $report = $repository->getReport(1, '', 'All', 'custom', '2000-01-01', '2026-08-25');

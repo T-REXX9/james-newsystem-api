@@ -499,7 +499,7 @@ SQL;
 
     private function getCustomerBySession(string $sessionId): ?array
     {
-        $stmt = $this->db->pdo()->prepare('SELECT lsessionid, lcompany FROM tblpatient WHERE lsessionid = :session_id LIMIT 1');
+        $stmt = $this->db->pdo()->prepare('SELECT lsessionid, lcompany FROM tblpatient WHERE lsessionid = :session_id AND COALESCE(ldeleted, 0) = 0 LIMIT 1');
         $stmt->execute(['session_id' => $sessionId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row !== false ? $row : null;

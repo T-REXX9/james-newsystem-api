@@ -28,6 +28,7 @@ $pdo->exec('CREATE TABLE tblinquiry (
     ltransaction_status TEXT, lvat_type TEXT, lvat_percent REAL
 )');
 $pdo->exec('CREATE TABLE sales_inquiry_confirmations (main_id INTEGER, inquiry_refno TEXT, confirmed_at TEXT, PRIMARY KEY (main_id, inquiry_refno))');
+$pdo->exec('CREATE TABLE sales_inquiry_replacement_links (main_id INTEGER, source_refno TEXT, replacement_refno TEXT)');
 $pdo->exec('CREATE TABLE tblpatient (lid INTEGER PRIMARY KEY, lmain_id INTEGER, lsessionid TEXT, lsales_person TEXT, ldeleted INTEGER)');
 $pdo->exec('CREATE TABLE tblaccount (lid INTEGER PRIMARY KEY, lfname TEXT, llname TEXT, lstatus INTEGER)');
 $pdo->exec('CREATE TABLE tbltransaction (lid INTEGER PRIMARY KEY, lmain_id INTEGER, lrefno TEXT, luser INTEGER, lcancel INTEGER, linquiry_refno TEXT, invoice_refno TEXT, invoice_no TEXT, ldr_refno TEXT, ldr_no TEXT)');

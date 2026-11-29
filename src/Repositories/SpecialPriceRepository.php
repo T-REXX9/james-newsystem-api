@@ -152,7 +152,16 @@ SELECT
 FROM tblspecial_price sp
 LEFT JOIN tblpatient p
     ON p.lsessionid = sp.lpatient_refno
+   AND p.lmain_id = :customer_main_id
+   AND COALESCE(p.ldeleted, 0) = 0
 WHERE sp.lrefno = :refno
+  AND EXISTS (
+    SELECT 1
+    FROM tblpatient active_customer
+    WHERE active_customer.lmain_id = :active_customer_main_id
+      AND active_customer.lsessionid = sp.lpatient_refno
+      AND COALESCE(active_customer.ldeleted, 0) = 0
+  )
   AND EXISTS (
     SELECT 1
     FROM tblinventory_item scope_item
@@ -172,6 +181,8 @@ ORDER BY p.lcompany ASC, sp.lpatient_refno ASC
 SQL
         );
         $customerStmt->bindValue('refno', $refno, PDO::PARAM_STR);
+        $customerStmt->bindValue('customer_main_id', $mainId, PDO::PARAM_INT);
+        $customerStmt->bindValue('active_customer_main_id', $mainId, PDO::PARAM_INT);
         $customerStmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
         $customerStmt->execute();
 
@@ -826,9 +837,9 @@ SQL
         $offset = ($page - 1) * $perPage;
         $trimmedSearch = trim($search);
 
-        $where = ['lmain_id = :main_id'];
+        $where = ['lmain_id = :main_id', 'COALESCE(ldeleted, 0) = 0'];
         if ($trimmedSearch !== '') {
-            $where[] = '(COALESCE(lcompany, "") LIKE :search OR COALESCE(lpatient_code, "") LIKE :search)';
+            $where[] = '(COALESCE(lcompany, "") LIKE :search_company OR COALESCE(lpatient_code, "") LIKE :search_code)';
         }
         $whereSql = implode(' AND ', $where);
 
@@ -841,7 +852,9 @@ SQL
         );
         $countStmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
         if ($trimmedSearch !== '') {
-            $countStmt->bindValue('search', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $like = '%' . $trimmedSearch . '%';
+            $countStmt->bindValue('search_company', $like, PDO::PARAM_STR);
+            $countStmt->bindValue('search_code', $like, PDO::PARAM_STR);
         }
         $countStmt->execute();
         $total = (int) ($countStmt->fetchColumn() ?: 0);
@@ -860,7 +873,9 @@ SQL
         );
         $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
         if ($trimmedSearch !== '') {
-            $stmt->bindValue('search', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $like = '%' . $trimmedSearch . '%';
+            $stmt->bindValue('search_company', $like, PDO::PARAM_STR);
+            $stmt->bindValue('search_code', $like, PDO::PARAM_STR);
         }
         $stmt->bindValue('limit', $perPage, PDO::PARAM_INT);
         $stmt->bindValue('offset', $offset, PDO::PARAM_INT);
@@ -1016,6 +1031,7 @@ SELECT 1
 FROM tblpatient
 WHERE lmain_id = :main_id
   AND lsessionid = :patient_refno
+  AND COALESCE(ldeleted, 0) = 0
 LIMIT 1
 SQL
         );

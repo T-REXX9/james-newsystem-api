@@ -54,6 +54,7 @@ SQL;
         $where = [
             '(CAST(COALESCE(p.lmain_id, 0) AS SIGNED) = :main_id)',
             'CAST(COALESCE(p.lstatus, 0) AS SIGNED) = 1',
+            'COALESCE(p.ldeleted, 0) = 0',
             "({$effectiveSinceExpr}) IS NOT NULL",
         ];
 

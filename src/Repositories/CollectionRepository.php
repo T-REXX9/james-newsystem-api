@@ -1331,7 +1331,7 @@ SQL;
     {
         $stmt = $this->db->pdo()->prepare(
             'SELECT lsessionid, lcompany, lpatient_code FROM tblpatient
-             WHERE lsessionid = :session_id AND lmain_id = :main_id LIMIT 1'
+             WHERE lsessionid = :session_id AND lmain_id = :main_id AND COALESCE(ldeleted, 0) = 0 LIMIT 1'
         );
         $stmt->execute(['session_id' => $sessionId, 'main_id' => $mainId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);

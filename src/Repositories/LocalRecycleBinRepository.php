@@ -64,6 +64,13 @@ final class LocalRecycleBinRepository
      */
     private function listDeletedCustomers(int $mainId): array
     {
+        $mergedCustomerFilter = $this->customerMergeRedirectsTableExists()
+            ? ' AND NOT EXISTS (
+                    SELECT 1 FROM customer_merge_redirects merged
+                    WHERE merged.main_id = tblpatient.lmain_id
+                      AND merged.old_customer_session_id = tblpatient.lsessionid
+                )'
+            : '';
         $stmt = $this->db->pdo()->prepare(
             'SELECT
                 COALESCE(lsessionid, "") AS item_id,
@@ -75,6 +82,7 @@ final class LocalRecycleBinRepository
              FROM tblpatient
              WHERE lmain_id = :main_id
                AND COALESCE(ldeleted, 0) = 1
+               ' . $mergedCustomerFilter . '
              ORDER BY COALESCE(ldeleted_at, ldatetime, ldatereg) DESC, lid DESC
              LIMIT 500'
         );
@@ -181,6 +189,18 @@ final class LocalRecycleBinRepository
 
     private function restoreCustomer(int $mainId, string $sessionId): bool
     {
+        if ($this->customerMergeRedirectsTableExists()) {
+            $merged = $this->db->pdo()->prepare(
+                'SELECT 1 FROM customer_merge_redirects
+                 WHERE main_id = :main_id AND old_customer_session_id = :session_id
+                 LIMIT 1'
+            );
+            $merged->execute(['main_id' => $mainId, 'session_id' => $sessionId]);
+            if ($merged->fetchColumn()) {
+                return false;
+            }
+        }
+
         $stmt = $this->db->pdo()->prepare(
             'UPDATE tblpatient
              SET ldeleted = 0,
@@ -195,6 +215,21 @@ final class LocalRecycleBinRepository
         );
         $stmt->execute(['main_id' => $mainId, 'session_id' => $sessionId]);
         return $stmt->rowCount() > 0;
+    }
+
+    private function customerMergeRedirectsTableExists(): bool
+    {
+        $pdo = $this->db->pdo();
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            $stmt = $pdo->prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :table LIMIT 1");
+        } else {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table LIMIT 1'
+            );
+        }
+        $stmt->execute(['table' => 'customer_merge_redirects']);
+        return (bool) $stmt->fetchColumn();
     }
 
     private function restoreProduct(int $mainId, string $sessionId): bool

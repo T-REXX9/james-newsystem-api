@@ -1385,6 +1385,7 @@ FROM tblpatient p
 LEFT JOIN tblaccount acc ON acc.lid = p.lsales_person AND COALESCE(acc.lstatus, 0) = 1
 WHERE p.lmain_id = :main_id
   AND p.lsessionid = :contact_id
+  AND COALESCE(p.ldeleted, 0) = 0
 LIMIT 1
 SQL;
         $stmt = $this->db->pdo()->prepare($sql);

@@ -27,6 +27,7 @@ SELECT
 FROM tblpatient p
 WHERE p.lmain_id = :main_id
   AND COALESCE(p.lstatus, 0) = 1
+  AND COALESCE(p.ldeleted, 0) = 0
 SQL;
 
         $trimmedSearch = trim($search);
