@@ -43,6 +43,7 @@ final class CustomerMergeService
         'tblpatient_com_hist' => ['column' => 'lpatient_id', 'mode' => 'session', 'label' => 'Communication history'],
         'tblpatient_notes' => ['column' => 'lpatient_id', 'mode' => 'session', 'label' => 'Customer notes'],
         'tblpatient_terms' => ['column' => 'lpatient', 'mode' => 'session', 'label' => 'Customer terms'],
+        'tblpatient_created_at' => ['column' => 'lsessionid', 'mode' => 'merge_created_at', 'label' => 'Customer creation timestamps'],
         'tblpatient_today_log' => ['column' => 'lpatient_id', 'mode' => 'session', 'label' => 'Customer today log'],
         'tblcustomer_logs' => ['column' => 'lcustomer_id', 'mode' => 'session', 'label' => 'Customer logs'],
         'tblfile_attached' => ['column' => 'lpatientid', 'mode' => 'session', 'label' => 'Customer attachments'],
@@ -479,6 +480,52 @@ final class CustomerMergeService
         $column = $entry['column'];
         $mode = (string) ($entry['mode'] ?? 'session');
         $scopeColumn = $entry['scope_column'] ?? null;
+        if ($mode === 'merge_created_at') {
+            $pdo = $this->db->pdo();
+            $sourceStmt = $pdo->prepare(
+                'SELECT created_at FROM tblpatient_created_at
+                 WHERE lmain_id = :main_id AND lsessionid = :source FOR UPDATE'
+            );
+            $sourceStmt->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            $source = $sourceStmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($source)) {
+                return 0;
+            }
+            $targetStmt = $pdo->prepare(
+                'SELECT created_at FROM tblpatient_created_at
+                 WHERE lmain_id = :main_id AND lsessionid = :target FOR UPDATE'
+            );
+            $targetStmt->execute(['main_id' => $mainId, 'target' => (string) $survivor['lsessionid']]);
+            $target = $targetStmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($target)) {
+                $repoint = $pdo->prepare(
+                    'UPDATE tblpatient_created_at SET lsessionid = :target
+                     WHERE lmain_id = :main_id AND lsessionid = :source'
+                );
+                $repoint->execute(['target' => (string) $survivor['lsessionid'], 'main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+                return $repoint->rowCount();
+            }
+
+            $sourceCreatedAt = trim((string) ($source['created_at'] ?? ''));
+            $targetCreatedAt = trim((string) ($target['created_at'] ?? ''));
+            $earliestCreatedAt = $targetCreatedAt === '' ? $sourceCreatedAt
+                : ($sourceCreatedAt === '' || strcmp($targetCreatedAt, $sourceCreatedAt) <= 0 ? $targetCreatedAt : $sourceCreatedAt);
+            $preserve = $pdo->prepare(
+                'UPDATE tblpatient_created_at SET created_at = :created_at
+                 WHERE lmain_id = :main_id AND lsessionid = :target'
+            );
+            $preserve->execute([
+                'created_at' => $earliestCreatedAt !== '' ? $earliestCreatedAt : null,
+                'main_id' => $mainId,
+                'target' => (string) $survivor['lsessionid'],
+            ]);
+            $removeSource = $pdo->prepare(
+                'DELETE FROM tblpatient_created_at
+                 WHERE lmain_id = :main_id AND lsessionid = :source'
+            );
+            $removeSource->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            return $removeSource->rowCount();
+        }
         if ($mode === 'merge_dnc_flag') {
             $pdo = $this->db->pdo();
             $sourceStmt = $pdo->prepare('SELECT reason FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id = :source FOR UPDATE');

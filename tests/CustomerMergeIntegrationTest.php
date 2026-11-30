@@ -68,6 +68,22 @@ try {
             'price_group' => 'Retail',
         ]);
     }
+    $createdAtTable = $pdo->prepare(
+        'SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = \'tblpatient_created_at\''
+    );
+    $createdAtTable->execute();
+    if ((int) $createdAtTable->fetchColumn() !== 1) {
+        throw new RuntimeException('tblpatient_created_at must exist to verify customer creation timestamp transfers.');
+    }
+    $pdo->prepare(
+        'INSERT INTO tblpatient_created_at (lmain_id, lsessionid, created_at)
+         VALUES (:main_id, :session_id, :created_at)'
+    )->execute(['main_id' => $mainId, 'session_id' => $survivor, 'created_at' => '2025-10-01 00:00:00']);
+    $pdo->prepare(
+        'INSERT INTO tblpatient_created_at (lmain_id, lsessionid, created_at)
+         VALUES (:main_id, :session_id, :created_at)'
+    )->execute(['main_id' => $mainId, 'session_id' => $duplicate, 'created_at' => '2025-11-01 00:00:00']);
 
     $pdo->prepare(
         'INSERT INTO tblinvoice_list (linvoice_no, lmain_id, lrefno, lstatus, lcustomerid)
@@ -173,6 +189,18 @@ try {
     $customer->execute(['main_id' => $mainId, 'session_id' => $duplicate]);
     $duplicateRow = $customer->fetch(PDO::FETCH_ASSOC);
     $assert((int) ($duplicateRow['ldeleted'] ?? 0) === 1, 'duplicate is retired');
+    $createdAt = $pdo->prepare(
+        'SELECT lsessionid, created_at FROM tblpatient_created_at
+         WHERE lmain_id = :main_id AND lsessionid IN (:survivor, :duplicate) ORDER BY lsessionid'
+    );
+    $createdAt->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
+    $createdAtRows = $createdAt->fetchAll(PDO::FETCH_ASSOC);
+    $assert(
+        count($createdAtRows) === 1
+            && (string) $createdAtRows[0]['lsessionid'] === $survivor
+            && (string) $createdAtRows[0]['created_at'] === '2025-10-01 00:00:00',
+        'customer creation timestamps merge without losing the earliest date or colliding on the key'
+    );
     $redirect = $pdo->prepare('SELECT surviving_customer_session_id FROM customer_merge_redirects WHERE main_id = :main_id AND old_customer_session_id = :session_id');
     $redirect->execute(['main_id' => $mainId, 'session_id' => $duplicate]);
     $assert((string) $redirect->fetchColumn() === $survivor, 'duplicate points to survivor');
@@ -234,6 +262,8 @@ try {
         }
     }
     $pdo->prepare('DELETE FROM tblcustomer_logs WHERE lmain_id = :main_id AND lnotes = :notes')->execute(['main_id' => (string) $mainId, 'notes' => $customerLogNote]);
+    $pdo->prepare('DELETE FROM tblpatient_created_at WHERE lmain_id = :main_id AND lsessionid IN (:survivor, :duplicate)')
+        ->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
     $pdo->prepare('DELETE FROM call_report_contact_read_states WHERE main_id = :main_id AND contact_id IN (:survivor, :duplicate) AND user_id = 1')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
     $pdo->prepare('DELETE FROM tblvip_document_discount WHERE lmain_id = :main_id AND ldocument_refno = :refno')->execute(['main_id' => $mainId, 'refno' => $vipDocumentRef]);
     $pdo->prepare('DELETE FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id IN (:survivor, :duplicate)')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
