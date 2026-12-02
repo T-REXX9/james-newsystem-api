@@ -1692,8 +1692,13 @@ SQL;
         }
 
         $amount = $this->calculateLedgerDebitAmount($items, $referenceName, $taxType);
-        if ($referenceName === 'Invoice') {
-            $vip = (new VipDocumentDiscountRepository($this->db))->get('invoice', $documentRefno);
+        $vipDocumentType = match ($referenceName) {
+            'Invoice' => 'invoice',
+            'Order Slip' => 'order_slip',
+            default => '',
+        };
+        if ($vipDocumentType !== '') {
+            $vip = (new VipDocumentDiscountRepository($this->db))->get($vipDocumentType, $documentRefno);
             if ($vip !== null && (int) ($vip['vip_applied'] ?? 0) > 0) {
                 $amount = VipDocumentDiscount::billedAmount($amount, (float) ($vip['vip_discount_amount'] ?? 0));
             }
