@@ -141,7 +141,7 @@ SELECT
         FROM tblitem_location loc
         WHERE loc.lid = itm.llocation
         LIMIT 1
-    ), '') AS location,
+    ), COALESCE(itm.llocation, '')) AS location,
     COALESCE(itm.lcylinder, '') AS no_of_cylinder,
     CAST(COALESCE(NULLIF(itm.lcog, 0), itm.lcost, 0) AS DECIMAL(15,2)) AS cost,
     CAST(COALESCE((
@@ -179,6 +179,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip1,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP 1'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip1_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -186,6 +193,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip2,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP2'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip2_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -193,6 +207,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip3,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP3'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip3_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -384,7 +405,7 @@ SELECT
         FROM tblitem_location loc
         WHERE loc.lid = itm.llocation
         LIMIT 1
-    ), '') AS location,
+    ), COALESCE(itm.llocation, '')) AS location,
     COALESCE(itm.lcylinder, '') AS no_of_cylinder,
     CAST(COALESCE(NULLIF(itm.lcog, 0), itm.lcost, 0) AS DECIMAL(15,2)) AS cost,
     CAST(COALESCE((
@@ -422,6 +443,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip1,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP 1'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip1_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -429,6 +457,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip2,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP2'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip2_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -436,6 +471,13 @@ SELECT
         ORDER BY ip.lid DESC
         LIMIT 1
     ), 0) AS DECIMAL(15,2)) AS price_vip3,
+    (
+        SELECT ip.lprice_amt_old
+        FROM tblinventory_price ip
+        WHERE ip.linv_refno = itm.lsession AND ip.lprice_name = 'VIP3'
+        ORDER BY ip.lid DESC
+        LIMIT 1
+    ) AS price_vip3_old,
     CAST(COALESCE((
         SELECT ip.lprice_amt
         FROM tblinventory_price ip
@@ -611,11 +653,11 @@ SQL;
 INSERT INTO tblinventory_item (
     lsession, lmain_id, litemcode, lproduct_code, ldescription, lpartno, loem_number, lbrand, lbarcode,
     lpcsperbox, lsize, lreorder_amt, lstatus, lproduct_group, lnickname, lholes, lreplenish,
-    lopn_number, lapplication, lcylinder, lcog, lrecord_image, lrecord_image_position, lnot_inventory, linv_stat, ltrackable, ldateadded, laddedby
+    lopn_number, lapplication, llocation, lcylinder, lcog, lrecord_image, lrecord_image_position, lnot_inventory, linv_stat, ltrackable, ldateadded, laddedby
 ) VALUES (
     :lsession, :lmain_id, :litemcode, :lproduct_code, :ldescription, :lpartno, :loem_number, :lbrand, :lbarcode,
     :lpcsperbox, :lsize, :lreorder_amt, :lstatus, :lproduct_group, :lnickname, :lholes, :lreplenish,
-    :lopn_number, :lapplication, :lcylinder, :lcog, :lrecord_image, :lrecord_image_position, 0, 'On Stock', 'Yes', CURDATE(), :laddedby
+    :lopn_number, :lapplication, :llocation, :lcylinder, :lcog, :lrecord_image, :lrecord_image_position, 0, 'On Stock', 'Yes', CURDATE(), :laddedby
 )
 SQL;
         $stmt = $this->db->pdo()->prepare($sql);
@@ -639,6 +681,7 @@ SQL;
             'lreplenish' => (int) ($payload['replenish_quantity'] ?? 0),
             'lopn_number' => $this->strVal($payload['original_pn_no'] ?? ''),
             'lapplication' => $this->strVal($payload['application'] ?? ''),
+            'llocation' => $this->strVal($payload['location'] ?? ''),
             'lcylinder' => $this->strVal($payload['no_of_cylinder'] ?? ''),
             'lcog' => (float) ($payload['cost'] ?? 0),
             'lrecord_image' => RecordImageValidator::normalize((string) ($payload['record_image'] ?? '')),
@@ -935,6 +978,7 @@ SQL);
             'no_of_holes' => 'lholes',
             'original_pn_no' => 'lopn_number',
             'application' => 'lapplication',
+            'location' => 'llocation',
             'no_of_cylinder' => 'lcylinder',
             'cost' => 'lcog',
             'record_image' => 'lrecord_image',

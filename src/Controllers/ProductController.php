@@ -61,7 +61,8 @@ final class ProductController
             'item_code', 'description', 'packing', 'size', 'reorder_quantity', 'status',
             'category', 'descriptive_inquiry', 'no_of_holes', 'original_pn_no',
             'application', 'location', 'no_of_cylinder', 'price_vip1', 'price_vip2',
-            'price_vip3', 'total_stock', 'stock_wh1', 'stock_wh2', 'stock_wh3',
+            'price_vip3', 'price_vip1_old', 'price_vip2_old', 'price_vip3_old',
+            'last_price_update', 'total_stock', 'stock_wh1', 'stock_wh2', 'stock_wh3',
             'stock_wh4', 'stock_wh5', 'stock_wh6', 'record_image',
             'record_image_position', 'is_deleted',
         ];
@@ -87,7 +88,8 @@ final class ProductController
             'item_code', 'description', 'packing', 'size', 'reorder_quantity', 'status',
             'category', 'descriptive_inquiry', 'no_of_holes', 'original_pn_no',
             'application', 'location', 'no_of_cylinder', 'price_vip1', 'price_vip2',
-            'price_vip3', 'total_stock', 'stock_wh1', 'stock_wh2', 'stock_wh3',
+            'price_vip3', 'price_vip1_old', 'price_vip2_old', 'price_vip3_old',
+            'last_price_update', 'total_stock', 'stock_wh1', 'stock_wh2', 'stock_wh3',
             'stock_wh4', 'stock_wh5', 'stock_wh6', 'record_image',
             'record_image_position', 'is_deleted',
         ];
