@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AccountingReadGuard;
 use App\Support\Exceptions\HttpException;
 use DateTimeImmutable;
 use PDO;
@@ -35,7 +36,7 @@ final class AccountsReceivableRepository
             fn (): array => $this->resolveCustomers($mainId, $customerId, $debtType)
         );
         [$normalizedDateType, $fromDate, $toDate] = $this->resolveDateRange($dateType, $dateFrom, $dateTo);
-        $reportsByCustomer = $this->buildCustomerReports($customers, $fromDate, $toDate, $stageTimings);
+        $reportsByCustomer = $this->buildCustomerReports($customers, $fromDate, $toDate, $stageTimings, $mainId);
 
         $items = [];
         $grandTotalBalance = 0.0;
@@ -148,7 +149,7 @@ SQL;
      * @param list<array<string,mixed>> $customers
      * @return array<string,array{rows:list<array<string,mixed>>}>
      */
-    private function buildCustomerReports(array $customers, ?string $fromDate, ?string $toDate, array &$stageTimings): array
+    private function buildCustomerReports(array $customers, ?string $fromDate, ?string $toDate, array &$stageTimings, int $mainId): array
     {
         $customerIds = array_values(array_filter(array_map(
             static fn (array $customer): string => (string) ($customer['lsessionid'] ?? ''),
@@ -173,6 +174,8 @@ SQL;
             $params['date_to_end'] = date('Y-m-d 00:00:00', strtotime($toDate . ' +1 day'));
         }
         $customerWhere = implode(', ', $placeholders);
+        $dateWhere .= ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
+        $params['ledger_main_id'] = $mainId;
 
         $reports = [];
         foreach ($customerIds as $customerId) {

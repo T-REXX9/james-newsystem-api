@@ -86,6 +86,42 @@ If you use the combined launcher, API URL/port come from:
 ## Base URL
 - `http://127.0.0.1:8081/api/v1`
 
+## Duplicate sales documents
+
+Apply `migrations/080_index_accounting_duplicate_guards.sql` before deploying
+the read guards. It is idempotent and indexes document references and source
+orders; the legacy date-first indexes cannot serve these lookups efficiently.
+
+Sales Order conversion, unposting, and cancellation serialize on the source
+order row. Conversion saves the document, item/stock rows, ledger debit, and
+order link in one transaction. Invoice and Order Slip creation join that
+transaction and reject a second active document for the same order.
+
+`AccountingReadGuard` filters confirmed copies before report pagination and
+aggregation. Purchase History, posted Sales Report/Daily Call totals, Customer
+Ledger details/summary/yearly totals, opening balances, aging, Customer Data
+balances, receivables, and statements of account use the guarded reads. A valid
+Sales Order link identifies superseded documents; duplicate headers/postings
+use their tenant, customer, reference, and financial identity. Separate DCR
+allocations and repeated item lines remain distinct. Reads never delete source
+records. Browser Back/Forward behavior is unchanged.
+
+For existing copies, preview with
+`php scripts/repair-duplicate-sales-documents.php --customer=CUSTOMER_SESSION`.
+Omit `--customer` to inspect all customers. Apply only a reviewed preview with
+`--apply --archive=/secure/path/new-archive.json`. Non-local apply also requires
+`--confirm-production` and separate production authorization. Source orders,
+documents, and ledger tables must use InnoDB.
+
+The repair preserves the order's current document, archives each eligible copy,
+cancels its header, and removes only a matching duplicate debit. It skips copies
+with different items/tax/amounts or dependent payments, returns, stock movements,
+or freight charges. Skipped records require reconciliation; matching references
+alone do not prove duplication. Archive files contain business data and must
+remain outside version control. Run `php tests/SalesDocumentDuplicateDatabaseTest.php`
+for rollback, concurrency, retry, unpost/repost, and repair checks in a disposable
+local database.
+
 ## Endpoints
 - `GET /health`
 - `GET /customers/{sessionId}`

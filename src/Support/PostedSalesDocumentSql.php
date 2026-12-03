@@ -34,8 +34,8 @@ final class PostedSalesDocumentSql
      */
     public static function customerPurchaseDocumentsSql(string $invoiceFilter, string $receiptFilter): string
     {
-        $invoicePosted = self::invoiceIsPosted('l');
-        $receiptPosted = self::deliveryReceiptIsPosted('l');
+        $invoicePosted = self::invoiceIsPosted('l') . ' AND ' . AccountingReadGuard::document('invoice', 'l');
+        $receiptPosted = self::deliveryReceiptIsPosted('l') . ' AND ' . AccountingReadGuard::document('order_slip', 'l');
 
         return <<<SQL
 SELECT
@@ -100,8 +100,8 @@ SQL;
      */
     public static function currentMonthCustomerSalesCtes(): string
     {
-        $invoicePosted = self::invoiceIsPosted('l');
-        $receiptPosted = self::deliveryReceiptIsPosted('l');
+        $invoicePosted = self::invoiceIsPosted('l') . ' AND ' . AccountingReadGuard::document('invoice', 'l');
+        $receiptPosted = self::deliveryReceiptIsPosted('l') . ' AND ' . AccountingReadGuard::document('order_slip', 'l');
 
         return <<<SQL
 posted_sales_current_month_documents AS (
@@ -181,8 +181,8 @@ SQL;
      */
     public static function currentMonthBlankCustomerSalesCte(): string
     {
-        $invoicePosted = self::invoiceIsPosted('l');
-        $receiptPosted = self::deliveryReceiptIsPosted('l');
+        $invoicePosted = self::invoiceIsPosted('l') . ' AND ' . AccountingReadGuard::document('invoice', 'l');
+        $receiptPosted = self::deliveryReceiptIsPosted('l') . ' AND ' . AccountingReadGuard::document('order_slip', 'l');
 
         return <<<SQL
 posted_sales_current_month_blank_customer AS (

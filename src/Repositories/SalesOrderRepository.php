@@ -8,6 +8,7 @@ use App\Database;
 use App\Repositories\NotificationsRepository;
 use App\Support\AuditTrailWriter;
 use App\Support\SalesDocumentNumberReuse;
+use App\Support\SalesDocumentGuard;
 use App\Support\VipDocumentDiscount;
 use PDO;
 use RuntimeException;
@@ -896,6 +897,32 @@ SQL;
      */
     public function applyAction(int $mainId, string $salesRefno, string $action, array $payload = []): ?array
     {
+        if (!in_array(strtolower(trim($action)), ['unpost', 'cancel', 'cancel_so', 'cancelled', 'canceled'], true)) {
+            return $this->applyActionLocked($mainId, $salesRefno, $action, $payload);
+        }
+
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            if (!SalesDocumentGuard::lockOrder($pdo, $mainId, $salesRefno)) {
+                if ($ownsTransaction) $pdo->commit();
+                return null;
+            }
+            $result = $this->applyActionLocked($mainId, $salesRefno, $action, $payload);
+            if ($ownsTransaction) $pdo->commit();
+            return $result;
+        } catch (\Throwable $error) {
+            if ($ownsTransaction && $pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+    }
+
+    private function applyActionLocked(int $mainId, string $salesRefno, string $action, array $payload): ?array
+    {
         $viewerUserId = max(0, (int) ($payload['user_id'] ?? 0));
         $existing = $this->getSalesOrder($mainId, $salesRefno, $viewerUserId);
         if ($existing === null) {
@@ -1054,6 +1081,32 @@ SQL;
         string $documentType,
         array $payload = []
     ): array {
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            if (!SalesDocumentGuard::lockOrder($pdo, $mainId, $salesRefno)) {
+                throw new RuntimeException('Sales order not found');
+            }
+            $result = $this->convertToDocumentLocked($mainId, $userId, $salesRefno, $documentType, $payload);
+            if ($ownsTransaction) $pdo->commit();
+            return $result;
+        } catch (\Throwable $error) {
+            if ($ownsTransaction && $pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+    }
+
+    private function convertToDocumentLocked(
+        int $mainId,
+        int $userId,
+        string $salesRefno,
+        string $documentType,
+        array $payload
+    ): array {
         $sales = $this->getSalesOrder($mainId, $salesRefno);
         if ($sales === null) {
             throw new RuntimeException('Sales order not found');
@@ -1082,9 +1135,15 @@ SQL;
 
         $normalizedType = strtolower(trim($documentType));
         if (in_array($normalizedType, ['orderslip', 'order-slip', 'order_slip', 'converttoor'], true)) {
+            if (trim((string) ($order['order_slip_refno'] ?? '')) === '') {
+                SalesDocumentGuard::assertCanActivate($this->db->pdo(), $mainId, $salesRefno);
+            }
             return $this->convertToOrderSlip($mainId, $userId, $salesRefno, $order, $items);
         }
         if (in_array($normalizedType, ['invoice', 'converttoinclusive', 'converttoexclusive'], true)) {
+            if (trim((string) ($order['invoice_refno'] ?? '')) === '') {
+                SalesDocumentGuard::assertCanActivate($this->db->pdo(), $mainId, $salesRefno);
+            }
             return $this->convertToInvoice($mainId, $userId, $salesRefno, $order, $items, $payload);
         }
 

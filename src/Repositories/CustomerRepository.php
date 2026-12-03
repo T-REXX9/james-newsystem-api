@@ -6,6 +6,7 @@ namespace App\Repositories;
 
 use App\Database;
 use App\Support\CustomerLedgerCalculator;
+use App\Support\AccountingReadGuard;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\PurchasedItemMatcher;
 use App\Support\VipStanding;
@@ -83,6 +84,7 @@ final class CustomerRepository
 
     public function findCustomerBySession(string $sessionId, ?int $mainId = null): ?array
     {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $discountCodeSelect = $this->hasCustomerDiscountCodeColumn()
             ? 'p.ldiscount_code AS discount_code,'
             : "'' AS discount_code,";
@@ -135,7 +137,7 @@ SELECT
     COALESCE(
         (SELECT SUM(COALESCE(l.ldebit, 0)) - SUM(COALESCE(l.lcredit, 0))
          FROM tblledger l
-         WHERE l.lcustomerid = p.lsessionid),
+         WHERE l.lcustomerid = p.lsessionid AND l.lmainid = p.lmain_id AND {$ledgerGuard}),
         0
     ) AS latest_balance
 FROM tblpatient p
@@ -188,6 +190,7 @@ SQL;
 
         $invoicePosted = PostedSalesDocumentSql::invoiceIsPosted('inv');
         $receiptPosted = PostedSalesDocumentSql::deliveryReceiptIsPosted('dr');
+        $ledgerGuard = AccountingReadGuard::ledger('ledger');
         $statement = $this->db->pdo()->prepare(<<<SQL
 SELECT :session_id AS lsessionid,
        :main_id AS lmain_id,
@@ -221,7 +224,7 @@ SELECT :session_id AS lsessionid,
        COALESCE((SELECT SUM(COALESCE(ledger.ldebit, 0)) - SUM(COALESCE(ledger.lcredit, 0))
                  FROM tblledger ledger
                  WHERE ledger.lmainid = :ledger_main_id
-                   AND ledger.lcustomerid = :ledger_customer_id), 0) AS latest_balance
+                   AND ledger.lcustomerid = :ledger_customer_id AND {$ledgerGuard}), 0) AS latest_balance
 FROM (
     SELECT inv.lcustomer_name AS customer_name
     FROM tblinvoice_list inv
@@ -317,6 +320,8 @@ SQL);
 
         $invoicePostedCondition = PostedSalesDocumentSql::invoiceIsPosted('inv');
         $deliveryReceiptPostedCondition = PostedSalesDocumentSql::deliveryReceiptIsPosted('dr');
+        $invoiceGuard = AccountingReadGuard::document('invoice', 'inv');
+        $receiptGuard = AccountingReadGuard::document('order_slip', 'dr');
 
         $sql = <<<SQL
 SELECT
@@ -372,6 +377,7 @@ FROM (
     INNER JOIN tblinvoice_itemrec item ON item.linvoice_refno = inv.lrefno
     WHERE inv.lcustomerid = :customer_id_invoice
       AND {$invoicePostedCondition}
+      AND {$invoiceGuard}
 
     UNION ALL
 
@@ -408,6 +414,7 @@ FROM (
     INNER JOIN tbldelivery_receipt_items dri ON dri.lor_refno = dr.lrefno
     WHERE dr.lcustomerid = :customer_id_or
       AND {$deliveryReceiptPostedCondition}
+      AND {$receiptGuard}
 ) src
 WHERE 1=1
 {$filters}
@@ -427,6 +434,8 @@ SQL;
      */
     public function searchPurchasedItems(string $sessionId, string $search = '', int $limit = 50): array
     {
+        $invoiceGuard = AccountingReadGuard::document('invoice', 'inv');
+        $receiptGuard = AccountingReadGuard::document('order_slip', 'dr');
         $limit = max(1, min(200, $limit));
         $params = [
             'customer_id_invoice' => $sessionId,
@@ -470,6 +479,7 @@ FROM (
     INNER JOIN tblinvoice_itemrec item ON item.linvoice_refno = inv.lrefno
     WHERE inv.lcustomerid = :customer_id_invoice
       AND COALESCE(inv.lcancel_invoice, 0) = 0
+      AND {$invoiceGuard}
 
     UNION ALL
 
@@ -485,6 +495,7 @@ FROM (
     INNER JOIN tbldelivery_receipt_items dri ON dri.lor_refno = dr.lrefno
     WHERE dr.lcustomerid = :customer_id_or
       AND COALESCE(dr.lcancel, 0) = 0
+      AND {$receiptGuard}
 ) src
 LEFT JOIN (
     SELECT
@@ -636,6 +647,7 @@ SQL;
         };
 
         $params = ['customer_id' => $sessionId];
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $tenantSql = '';
         if ($mainId > 0) {
             $tenantSql = ' AND CAST(COALESCE(l.lmainid, 0) AS SIGNED) = :main_id';
@@ -674,6 +686,7 @@ SELECT
     l.promisetopay
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
+  AND {$ledgerGuard}
 {$tenantSql}
 {$dateSql}
 SQL;
@@ -704,6 +717,7 @@ SELECT
     SUM(COALESCE(l.ldebit, 0)) AS debit
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
+  AND {$ledgerGuard}
 {$tenantSql}
   AND LOWER(TRIM(COALESCE(l.ltype, ''))) = 'debit'
   AND LOWER(TRIM(COALESCE(l.lref_name, ''))) IN ('invoice', 'order slip', 'order_slip')
@@ -750,6 +764,7 @@ SELECT
     SUM(COALESCE(l.lcredit, 0)) AS credit
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
+  AND {$ledgerGuard}
 {$tenantSql}
 {$dateSql}
 GROUP BY YEAR(l.ldatetime), MONTH(l.ldatetime)
@@ -888,6 +903,7 @@ SQL);
      */
     private function computeBalanceBefore(string $sessionId, string $beforeDate, int $mainId = 0): float
     {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $tenantSql = $mainId > 0
             ? ' AND CAST(COALESCE(l.lmainid, 0) AS SIGNED) = :main_id'
             : '';
@@ -900,6 +916,7 @@ SELECT
     l.lcheckdate
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
+  AND {$ledgerGuard}
 {$tenantSql}
   AND l.ldatetime < :before_date
 ORDER BY l.ldatetime ASC, l.ltype DESC, l.lid ASC
@@ -1115,14 +1132,16 @@ SQL;
     /** @return list<array<string,mixed>> */
     private function loadLedgerRows(string $sessionId, int $mainId = 0): array
     {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $tenantSql = $mainId > 0
             ? ' AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id'
             : '';
         $stmt = $this->db->pdo()->prepare(
             'SELECT lid, lrefno, lmesssage, ldatetime, ltype, lcredit, ldebit,
                     lcheckdate, lcheck_no, ldcr, lpdc, lremarks, lref_name, promisetopay
-             FROM tblledger
+             FROM tblledger l
              WHERE lcustomerid = :customer_id
+               AND ' . $ledgerGuard . '
              ' . $tenantSql . '
              ORDER BY ldatetime ASC, ltype DESC, lid ASC'
         );
@@ -1139,6 +1158,7 @@ SQL;
      */
     private function loadCustomerSalesTotals(string $sessionId, int $mainId): array
     {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $invoicePosted = PostedSalesDocumentSql::invoiceIsPosted('posted_invoice');
         $receiptPosted = PostedSalesDocumentSql::deliveryReceiptIsPosted('posted_receipt');
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
@@ -1175,6 +1195,7 @@ SELECT
     ), 0) AS last_month_sales
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
+  AND {$ledgerGuard}
   AND l.lmainid = :main_id
   AND LOWER(TRIM(COALESCE(l.ltype, ''))) = 'debit'
   AND LOWER(TRIM(COALESCE(l.lref_name, ''))) IN ('invoice', 'order slip', 'order_slip')

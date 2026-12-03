@@ -110,6 +110,12 @@ $ledgerInsert->execute([
     'occurred_at' => '2026-08-01 12:00:00',
 ]);
 
+// Accounting read guards require the source identities, even when this
+// coverage fixture intentionally contains only legacy ledger debits.
+$pdo->exec('CREATE TABLE tblinvoice_list (lid INTEGER, lmain_id TEXT, lcustomerid TEXT, lrefno TEXT, lsales_refno TEXT, lcancel TEXT, lcancel_invoice INTEGER, lstatus TEXT)');
+$pdo->exec('CREATE TABLE tbldelivery_receipt (lid INTEGER, lmain_id TEXT, lcustomerid TEXT, lrefno TEXT, lsales_refno TEXT, lcancel TEXT)');
+foreach (['lmain_id INTEGER', 'lcustomerid TEXT', 'lrefno TEXT'] as $column) $pdo->exec('ALTER TABLE tbltransaction ADD COLUMN ' . $column);
+foreach (['lmainid TEXT DEFAULT \'1\'', 'lpdc REAL', 'lcollection_id INTEGER', 'lremarks TEXT', 'lcheck_no TEXT', 'lcheckdate TEXT', 'ldcr TEXT'] as $column) $pdo->exec('ALTER TABLE tblledger ADD COLUMN ' . $column);
 $repository = new AccountsReceivableRepository($database);
 $report = $repository->getReport(1, '', 'All', 'custom', '2000-01-01', '2026-08-25');
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
 use App\Support\CustomerLedgerCalculator;
 use App\Support\PhoneNumberNormalizer;
@@ -333,6 +334,7 @@ SQL);
         int $perPage = 100,
         string $mode = 'full'
     ): array {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $page = max(1, $page);
         $normalizedMode = strtolower(trim($mode));
         $isPickerMode = $normalizedMode === 'picker' || $normalizedMode === 'minimal';
@@ -546,7 +548,7 @@ SELECT
     COALESCE(
         (SELECT SUM(COALESCE(l.ldebit, 0)) - SUM(COALESCE(l.lcredit, 0))
          FROM tblledger l
-         WHERE l.lcustomerid = p.lsessionid),
+         WHERE l.lcustomerid = p.lsessionid AND l.lmainid = p.lmain_id AND {$ledgerGuard}),
         0
     ) AS latest_balance
 FROM tblpatient p
@@ -685,6 +687,7 @@ SQL;
      */
     public function getCustomer(int $mainId, string $sessionId): ?array
     {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
         $discountCodeSelect = $this->hasCustomerDiscountCodeColumn()
             ? "COALESCE(p.ldiscount_code, '') AS discount_code,"
             : "'' AS discount_code,";
@@ -749,7 +752,7 @@ SELECT
     COALESCE(
         (SELECT SUM(COALESCE(l.ldebit, 0)) - SUM(COALESCE(l.lcredit, 0))
          FROM tblledger l
-         WHERE l.lcustomerid = p.lsessionid),
+         WHERE l.lcustomerid = p.lsessionid AND l.lmainid = p.lmain_id AND {$ledgerGuard}),
         0
     ) AS latest_balance
 FROM tblpatient p

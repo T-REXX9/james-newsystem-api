@@ -403,10 +403,14 @@ SQL;
         }
 
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
-        $pdo->beginTransaction();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
         try {
 
             $salesRefno = trim((string) ($payload['order_id'] ?? $payload['sales_refno'] ?? ''));
+            \App\Support\SalesDocumentGuard::assertCanActivate($pdo, $mainId, $salesRefno);
             $salesNo = trim((string) ($payload['sales_no'] ?? ''));
             $salesDate = trim((string) ($payload['sales_date'] ?? date('Y-m-d')));
             $status = $this->normalizeStatus((string) ($payload['status'] ?? 'Posted'));
@@ -493,9 +497,11 @@ SQL;
 
             $this->syncPostedInvoiceLedgerDebit($mainId, $invoiceRefno, $userId);
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Invoice', 'Create', $invoiceRefno);
-            $pdo->commit();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
         } catch (\Throwable $e) {
-            if ($pdo->inTransaction()) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
             throw $e;
@@ -966,10 +972,15 @@ SQL);
         }
 
         if ($normalized === 'post' || $normalized === 'send' || $normalized === 'record_payment' || $normalized === 'mark_overdue') {
+            $existingInvoice = $this->getInvoice($mainId, $invoiceRefno);
+            if ($existingInvoice === null) return null;
             $pdo = $this->db->pdo();
             (new VipDocumentDiscountRepository($this->db))->ensureTable();
             $pdo->beginTransaction();
             try {
+                \App\Support\SalesDocumentGuard::assertCanActivate(
+                    $pdo, $mainId, (string) ($existingInvoice['invoice']['order_id'] ?? ''), 'invoice', $invoiceRefno
+                );
                 $stmt = $pdo->prepare(
                     'UPDATE tblinvoice_list
                      SET lstatus = :status, lcancel_invoice = 0

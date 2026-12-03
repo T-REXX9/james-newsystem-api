@@ -2,6 +2,7 @@
 ._*
 **/._*
 data/loyalty_discount_rules.json
+/storage/sales-document-duplicate-archives/
 
 # AI coding agents, skills, and local tool state
 .agents/

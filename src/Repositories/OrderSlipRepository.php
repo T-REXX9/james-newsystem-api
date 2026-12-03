@@ -431,10 +431,14 @@ SQL;
         }
 
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
-        $pdo->beginTransaction();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
         try {
 
             $salesRefno = trim((string) ($payload['order_id'] ?? $payload['sales_refno'] ?? ''));
+            \App\Support\SalesDocumentGuard::assertCanActivate($pdo, $mainId, $salesRefno);
             $salesNo = trim((string) ($payload['sales_no'] ?? ''));
             $salesDate = trim((string) ($payload['sales_date'] ?? date('Y-m-d')));
             $status = $this->normalizeStatus((string) ($payload['status'] ?? 'Posted'));
@@ -524,9 +528,11 @@ SQL;
                 }
             }
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Order Slip', 'Create', $orderSlipRefno);
-            $pdo->commit();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
         } catch (\Throwable $e) {
-            if ($pdo->inTransaction()) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
             throw $e;
@@ -873,10 +879,15 @@ SQL;
         }
 
         if ($normalized === 'post' || $normalized === 'finalize') {
+            $existingSlip = $this->getOrderSlip($mainId, $orderSlipRefno);
+            if ($existingSlip === null) return null;
             $pdo = $this->db->pdo();
             (new VipDocumentDiscountRepository($this->db))->ensureTable();
             $pdo->beginTransaction();
             try {
+                \App\Support\SalesDocumentGuard::assertCanActivate(
+                    $pdo, $mainId, (string) ($existingSlip['order_slip']['order_id'] ?? ''), 'order_slip', $orderSlipRefno
+                );
                 $stmt = $pdo->prepare(
                     'UPDATE tbldelivery_receipt
                      SET lstatus = :status, lcancel = 0

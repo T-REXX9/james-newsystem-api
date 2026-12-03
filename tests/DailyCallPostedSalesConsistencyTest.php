@@ -56,6 +56,18 @@ $pdo->exec("INSERT INTO tblinvoice_list VALUES
 $pdo->exec("INSERT INTO tblinvoice_itemrec VALUES ('INV', 1, 1000), ('INV', 1, 1000), ('CANCELLED-INV', 1, 99999)");
 $pdo->exec("INSERT INTO tblvip_document_discount VALUES (1, 'invoice', 'INV', 1, 224)");
 
+// Production guards use source document and ledger posting identities.
+foreach (['tblinvoice_list', 'tbldelivery_receipt'] as $table) {
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lid INTEGER");
+    $pdo->exec("UPDATE {$table} SET lid = rowid");
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lsales_refno TEXT");
+}
+$pdo->exec('ALTER TABLE tbltransaction ADD COLUMN invoice_refno TEXT');
+$pdo->exec('ALTER TABLE tbltransaction ADD COLUMN ldr_refno TEXT');
+foreach (['lid INTEGER', 'lcredit REAL', 'lpdc REAL', 'lcollection_id INTEGER', 'lremarks TEXT', 'lcheck_no TEXT', 'lcheckdate TEXT', 'ldcr TEXT'] as $column) {
+    $pdo->exec('ALTER TABLE tblledger ADD COLUMN ' . $column);
+}
+
 $checks = 0;
 $expect = static function (bool $condition, string $message) use (&$checks): void {
     if (!$condition) throw new RuntimeException('FAIL: ' . $message);
@@ -87,7 +99,7 @@ $pdo->exec("ALTER TABLE tbldelivery_receipt ADD COLUMN lcustomer_name TEXT DEFAU
 $customerRepo = new App\Repositories\CustomerRepository($db);
 $metrics = $customerRepo->getCustomerSalesTotals('estancia', 1);
 $expect($metrics['last_month_sales'] === 31800.0, 'staff full-detail metrics agree even before a ledger mirror exists');
-$pdo->exec("INSERT INTO tblledger VALUES ('estancia', 1, '{$lastMonth}', 'Debit', 'Order Slip', 'OS', 28620)");
+$pdo->exec("INSERT INTO tblledger (lcustomerid, lmainid, ldatetime, ltype, lref_name, lrefno, ldebit, lid) VALUES ('estancia', 1, '{$lastMonth}', 'Debit', 'Order Slip', 'OS', 28620, 1)");
 $metrics = $customerRepo->getCustomerSalesTotals('estancia', 1);
 $expect($metrics['last_month_sales'] === 31800.0, 'a stale ledger amount does not override the posted-document VIP basis');
 echo "Daily Call posted sales consistency: {$checks}/{$checks} passed\n";

@@ -6,6 +6,7 @@ namespace App\Repositories;
 
 use App\Database;
 use App\Support\PostedSalesDocumentSql;
+use App\Support\AccountingReadGuard;
 use App\Support\VipDocumentDiscount;
 use DateTimeImmutable;
 use PDO;
@@ -313,6 +314,7 @@ SQL;
         $where = [
             'l.lmain_id = :main_id',
             PostedSalesDocumentSql::invoiceIsPosted('l'),
+            AccountingReadGuard::document('invoice', 'l'),
         ];
 
         $params = ['main_id' => $mainId];
@@ -447,6 +449,7 @@ SQL,
         $where = [
             'l.lmain_id = :main_id',
             PostedSalesDocumentSql::deliveryReceiptIsPosted('l'),
+            AccountingReadGuard::document('order_slip', 'l'),
         ];
 
         $params = ['main_id' => $mainId];
@@ -1042,6 +1045,7 @@ SQL;
         $postedCondition = $isInvoice
             ? PostedSalesDocumentSql::invoiceIsPosted('d')
             : PostedSalesDocumentSql::deliveryReceiptIsPosted('d');
+        $postedCondition .= ' AND ' . AccountingReadGuard::document($isInvoice ? 'invoice' : 'order_slip', 'd');
 
         foreach (array_chunk(array_values(array_unique($refnos)), 500) as $index => $batch) {
             [$inClause, $bindings] = $this->buildInClause('product_ref_' . $index . '_', $batch);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AccountingReadGuard;
 use DateTimeImmutable;
 use PDO;
 use RuntimeException;
@@ -110,6 +111,8 @@ SQL;
             $params['date_to'] = $toDate;
         }
 
+        $dateWhere .= ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
+        $params['ledger_main_id'] = (string) ($customer['lmain_id'] ?? '');
         $rowsSql = <<<SQL
 SELECT
     l.lid,
@@ -237,6 +240,8 @@ SQL;
             $params['date_to'] = $toDate;
         }
 
+        $dateWhere .= ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
+        $params['ledger_main_id'] = (string) ($customer['lmain_id'] ?? '');
         $summarySql = <<<SQL
 SELECT
     YEAR(l.ldatetime) AS year,
