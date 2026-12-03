@@ -1323,14 +1323,6 @@ SQL;
         foreach ($rows as &$row) {
             $session = trim((string) ($row['legacy_session'] ?? $row['id'] ?? ''));
             $lastReceive = $receives[$session] ?? ['quantity' => 0, 'date' => ''];
-            $supplierCosts = is_array($row['supplier_costs'] ?? null) ? $row['supplier_costs'] : [];
-            $lastPriceUpdate = '';
-            foreach ($supplierCosts as $supplierCost) {
-                $updatedAt = trim((string) ($supplierCost['cost_updated_at'] ?? ''));
-                if ($updatedAt !== '' && ($lastPriceUpdate === '' || strcmp($updatedAt, $lastPriceUpdate) > 0)) {
-                    $lastPriceUpdate = $updatedAt;
-                }
-            }
 
             $row['last_receive_quantity'] = (float) ($lastReceive['quantity'] ?? 0);
             $row['last_receive_date'] = (string) ($lastReceive['date'] ?? '');
@@ -1342,7 +1334,6 @@ SQL;
             $row['last_receive_status'] = (string) ($lastReceive['status'] ?? '');
             $row['incident_report_count'] = $incidents[$session] ?? 0;
             $row['return_report_count'] = $returns[$session] ?? 0;
-            $row['last_price_update'] = $lastPriceUpdate;
         }
         unset($row);
 
