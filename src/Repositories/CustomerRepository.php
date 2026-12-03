@@ -1141,7 +1141,10 @@ SQL;
     {
         $invoicePosted = PostedSalesDocumentSql::invoiceIsPosted('posted_invoice');
         $receiptPosted = PostedSalesDocumentSql::deliveryReceiptIsPosted('posted_receipt');
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $lastMonthSalesCte = PostedSalesDocumentSql::lastMonthCustomerSalesCte();
         $sql = <<<SQL
+WITH {$lastMonthSalesCte}
 SELECT
     COALESCE(SUM(COALESCE(l.ldebit, 0)), 0) AS dealership_sales,
     COALESCE(SUM(COALESCE(l.ldebit, 0)), 0) AS ishinomoto_sales,
@@ -1166,26 +1169,9 @@ SELECT
             ELSE 0
         END
     ), 0) AS ledger_monthly_sales,
-    COALESCE(SUM(
-        CASE
-            WHEN DATE_FORMAT(l.ldatetime, '%Y-%m') = DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m')
-             AND (
-                (LOWER(TRIM(COALESCE(l.lref_name, ''))) = 'invoice' AND EXISTS (
-                    SELECT 1 FROM tblinvoice_list posted_invoice
-                    WHERE posted_invoice.lmain_id = l.lmainid
-                      AND posted_invoice.lrefno = l.lrefno
-                      AND {$invoicePosted}
-                ))
-                OR (LOWER(TRIM(COALESCE(l.lref_name, ''))) IN ('order slip', 'order_slip') AND EXISTS (
-                    SELECT 1 FROM tbldelivery_receipt posted_receipt
-                    WHERE posted_receipt.lmain_id = l.lmainid
-                      AND posted_receipt.lrefno = l.lrefno
-                      AND {$receiptPosted}
-                ))
-             )
-            THEN COALESCE(l.ldebit, 0)
-            ELSE 0
-        END
+    COALESCE((
+        SELECT last_month_sales FROM sales_report_last_month
+        WHERE customer_id = :posted_customer_id
     ), 0) AS last_month_sales
 FROM tblledger l
 WHERE l.lcustomerid = :customer_id
@@ -1195,7 +1181,13 @@ WHERE l.lcustomerid = :customer_id
 SQL;
 
         $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute(['customer_id' => $sessionId, 'main_id' => $mainId]);
+        $stmt->execute([
+            'customer_id' => $sessionId,
+            'main_id' => $mainId,
+            'posted_customer_id' => $sessionId,
+            'purchase_invoice_main_id' => $mainId,
+            'purchase_receipt_main_id' => $mainId,
+        ]);
 
         $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 

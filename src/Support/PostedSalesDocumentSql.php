@@ -28,6 +28,70 @@ final class PostedSalesDocumentSql
     }
 
     /**
+     * One row per posted document, using the same amounts as the current-month
+     * sales CTE. Filters are internal SQL; bind their values in the caller.
+     * Required tenant parameters: :purchase_invoice_main_id, :purchase_receipt_main_id.
+     */
+    public static function customerPurchaseDocumentsSql(string $invoiceFilter, string $receiptFilter): string
+    {
+        $invoicePosted = self::invoiceIsPosted('l');
+        $receiptPosted = self::deliveryReceiptIsPosted('l');
+
+        return <<<SQL
+SELECT
+    CONCAT('invoice:', l.lrefno) AS id,
+    l.lcustomerid AS contact_id,
+    l.ldate AS purchase_date,
+    GREATEST(
+        SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
+            * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END)
+        - CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END,
+        0
+    ) AS total_amount
+FROM tblinvoice_list l
+INNER JOIN tblinvoice_itemrec i ON i.linvoice_refno = l.lrefno
+LEFT JOIN tblvip_document_discount vip
+  ON vip.lmain_id = l.lmain_id
+ AND vip.ldocument_type = 'invoice'
+ AND vip.ldocument_refno = l.lrefno
+WHERE l.lmain_id = :purchase_invoice_main_id
+  AND {$invoicePosted}
+  AND COALESCE(l.lcustomerid, '') <> ''
+  AND ({$invoiceFilter})
+GROUP BY l.lrefno, l.lcustomerid, l.ldate, vip.lapplied, vip.ldiscount_amount
+
+UNION ALL
+
+SELECT
+    CONCAT('order_slip:', l.lrefno) AS id,
+    l.lcustomerid AS contact_id,
+    l.ldate AS purchase_date,
+    SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)) AS total_amount
+FROM tbldelivery_receipt l
+INNER JOIN tbldelivery_receipt_items i ON i.lor_refno = l.lrefno
+WHERE l.lmain_id = :purchase_receipt_main_id
+  AND {$receiptPosted}
+  AND COALESCE(l.lcustomerid, '') <> ''
+  AND ({$receiptFilter})
+GROUP BY l.lrefno, l.lcustomerid, l.ldate
+SQL;
+    }
+
+    public static function lastMonthCustomerSalesCte(): string
+    {
+        $filter = "l.ldate >= DATE_SUB(DATE_FORMAT(CURDATE(), '%Y-%m-01'), INTERVAL 1 MONTH)
+          AND l.ldate < DATE_FORMAT(CURDATE(), '%Y-%m-01')";
+        $documents = self::customerPurchaseDocumentsSql($filter, $filter);
+        return <<<SQL
+sales_report_last_month AS (
+    SELECT contact_id AS customer_id, SUM(total_amount) AS last_month_sales
+    FROM ({$documents}) posted_documents
+    GROUP BY contact_id
+)
+SQL;
+    }
+
+    /**
      * CTEs for current-month posted sales grouped by customer. The document
      * rules and invoice VAT calculation deliberately match SalesReportRepository.
      *

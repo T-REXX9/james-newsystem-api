@@ -41,7 +41,7 @@ final class DailyCallMonitoringRepository
         )));
 
         $monthFrom = date('Y-m-01');
-        $lastMonthFrom = date('Y-m-01', strtotime('-1 month'));
+        $lastMonthFrom = date('Y-m-01', strtotime('first day of last month'));
         $purchases = $this->getPurchaseRows($mainId, $customerIds, $lastMonthFrom);
         $callLogs = $this->getCallLogRows($mainId, $customerIds);
         $metrics = $this->getCustomerMetrics($mainId, $customerIds);
@@ -677,6 +677,8 @@ SQL;
             'txn_main_id' => $mainId,
             'sales_report_invoice_main_id' => $mainId,
             'sales_report_dr_main_id' => $mainId,
+            'purchase_invoice_main_id' => $mainId,
+            'purchase_receipt_main_id' => $mainId,
             'customer_universe_main_id' => $mainId,
             'customer_universe_orphan_main_id' => $mainId,
             'customer_universe_live_main_id' => $mainId,
@@ -896,6 +898,7 @@ SQL;
         // Current-month sales use the exact same posted-document definition as
         // Sales Report. This intentionally excludes standalone sales orders.
         $sql .= "\n" . PostedSalesDocumentSql::currentMonthCustomerSalesCtes() . ",\n";
+        $sql .= PostedSalesDocumentSql::lastMonthCustomerSalesCte() . ",\n";
         $sql .= <<<SQL
 customer_universe AS (
     SELECT
@@ -1149,7 +1152,7 @@ CASE
     -- the Sales Report and excludes unconverted sales orders that only exist
     -- as ledger "Order Slip" debits.
     COALESCE(sales_report_current_month.current_month_sales, 0) AS current_month_sales,
-    COALESCE(ledger_summary.last_month_sales, 0) + COALESCE(txn_summary.last_month_sales, 0) AS last_month_sales,
+    COALESCE(sales_report_last_month.last_month_sales, 0) AS last_month_sales,
     COALESCE(ledger_summary.recent_three_month_sales, 0) + COALESCE(txn_summary.recent_three_month_sales, 0) AS recent_three_month_sales,
     COALESCE(ledger_summary.previous_three_month_sales, 0) + COALESCE(txn_summary.previous_three_month_sales, 0) AS previous_three_month_sales,
     DATEDIFF(
@@ -1357,6 +1360,8 @@ LEFT JOIN txn_summary ON txn_summary.lcustomerid = p.lsessionid
     AND txn_summary.lmainid = CAST(p.lmain_id AS CHAR)
 LEFT JOIN sales_report_current_month
     ON sales_report_current_month.customer_id = p.lsessionid
+LEFT JOIN sales_report_last_month
+    ON sales_report_last_month.customer_id = p.lsessionid
 LEFT JOIN latest_sales_report
     ON latest_sales_report.main_id = p.lmain_id
     AND latest_sales_report.contact_id = p.lsessionid
@@ -3064,29 +3069,29 @@ SQL;
             return [];
         }
 
-        $placeholders = implode(',', array_fill(0, count($contactIds), '?'));
-        $sql = <<<SQL
-SELECT
-    tr.lrefno AS id,
-    tr.lcustomerid AS contact_id,
-    COALESCE(NULLIF(tr.lamount, 0), (
-        SELECT SUM(COALESCE(it.lprice, 0) * COALESCE(it.lqty, 0))
-        FROM tbltransaction_item it
-        WHERE it.lrefno = tr.lrefno AND COALESCE(it.lcancel, 0) = 0
-    ), 0) AS total_amount,
-    tr.ldate AS purchase_date
-FROM tbltransaction tr
-WHERE tr.lmain_id = ?
-  AND tr.lcustomerid IN ({$placeholders})
-  AND COALESCE(tr.lcancel, 0) = 0
-  AND COALESCE(tr.lsubmitstat, '') IN ('Approved', 'Posted', 'Submitted')
-SQL;
-        $params = array_merge([$mainId], $contactIds);
-        if ($dateFrom !== null && trim($dateFrom) !== '') {
-            $sql .= ' AND tr.ldate >= ?';
-            $params[] = $dateFrom;
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $params = [
+            'purchase_invoice_main_id' => $mainId,
+            'purchase_receipt_main_id' => $mainId,
+        ];
+        $filters = [];
+        foreach (['invoice', 'receipt'] as $type) {
+            $ids = [];
+            foreach ($contactIds as $index => $contactId) {
+                $key = $type . '_customer_' . $index;
+                $ids[] = ':' . $key;
+                $params[$key] = $contactId;
+            }
+            $filter = 'l.lcustomerid IN (' . implode(',', $ids) . ') AND l.ldate < :' . $type . '_date_to';
+            $params[$type . '_date_to'] = date('Y-m-d', strtotime('tomorrow'));
+            if ($dateFrom !== null && trim($dateFrom) !== '') {
+                $filter .= ' AND l.ldate >= :' . $type . '_date_from';
+                $params[$type . '_date_from'] = $dateFrom;
+            }
+            $filters[$type] = $filter;
         }
-        $sql .= ' ORDER BY tr.ldate DESC, tr.lid DESC';
+        $sql = PostedSalesDocumentSql::customerPurchaseDocumentsSql($filters['invoice'], $filters['receipt']);
+        $sql .= ' ORDER BY purchase_date DESC, id DESC';
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
