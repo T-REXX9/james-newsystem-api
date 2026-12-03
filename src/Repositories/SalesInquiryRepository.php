@@ -1231,7 +1231,10 @@ SQL;
             ]);
 
             $vipRepository = new VipDocumentDiscountRepository($this->db);
-            $this->ensureInquiryVipDiscount($mainId, $inquiryRefno, $inquiry, $vipRepository);
+            // Exclude the order just inserted above from its own Silver redemption.
+            $this->ensureInquiryVipDiscount(
+                $mainId, $inquiryRefno, array_replace($inquiry, ['so_refno' => $salesRefno]), $vipRepository
+            );
             $approvedGrandTotal = array_reduce(
                 $approvedItems,
                 static fn(float $total, array $item): float => $total

@@ -47,7 +47,7 @@ $reject = static function (callable $fn, string $expected) use ($assert): void {
 try {
     $db = new Database($config);
     $pdo = $db->pdo();
-    foreach (['tbltransaction', 'tbltransaction_item', 'tblpatient', 'tblaccount', 'tblinventory_item', 'tblinventory_logs', 'tblinvoice_list', 'tblinvoice_itemrec', 'tbldelivery_receipt', 'tbldelivery_receipt_items', 'tblledger', 'tblvip_document_discount', 'tblnumber_generator', 'tbldebit_memo', 'tblcollection_item_transactions', 'tblcredit_return_item', 'tblcontact_person', 'tblpatient_terms', 'tlbCustomer_Details'] as $table) {
+    foreach (['tbltransaction', 'tbltransaction_item', 'tblpatient', 'tblaccount', 'tblinventory_item', 'tblinventory_logs', 'tblinvoice_list', 'tblinvoice_itemrec', 'tbldelivery_receipt', 'tbldelivery_receipt_items', 'tblledger', 'tblvip_document_discount', 'tblnumber_generator', 'tbldebit_memo', 'tblcollection_item_transactions', 'tblcredit_return_item', 'tblcontact_person', 'tblpatient_terms', 'tlbCustomer_Details', 'tblinquiry', 'tblinquiry_item', 'sales_inquiry_confirmations', 'sales_inquiry_replacement_links', 'tblusertype', 'tblnotifications'] as $table) {
         $pdo->exec("CREATE TABLE `{$table}` LIKE `{$source->dbName}`.`{$table}`");
     }
     $insert = static function (string $table, array $values) use ($pdo): void {
@@ -210,6 +210,82 @@ try {
     $history = $customerRepo->getPurchaseHistory('CUSTOMER', '2026-11-01', '2026-11-30');
     $assert(count($history) === 3, 'legitimate repeated item lines within a document remain visible');
     $assert((int) $pdo->query('SELECT COUNT(*) FROM tblledger')->fetchColumn() === $rawCount, 'read-time guards preserve all stored ledger entries for audit');
+    // Real inquiry conversion must exclude the SO it just inserted, even before
+    // that SO has a VIP metadata row (the legacy redemption inference path).
+    $insert('tblpatient', ['lmain_id' => 900001, 'lsessionid' => 'SILVER-INQUIRY', 'lcompany' => 'Silver inquiry customer', 'ldeleted' => 0]);
+    $insert('tblinvoice_list', ['lmain_id' => 900001, 'lrefno' => 'SILVER-QUALIFIER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-11-15', 'lstatus' => 'Posted', 'lcancel' => 0, 'lcancel_invoice' => 0]);
+    $insert('tblledger', ['lmainid' => 900001, 'lcustomerid' => 'SILVER-INQUIRY', 'lrefno' => 'SILVER-QUALIFIER', 'lref_name' => 'Invoice', 'ltype' => 'Debit', 'ldebit' => 15000, 'ldatetime' => '2026-11-15 12:00:00']);
+    $insert('tblinventory_logs', ['linvent_id' => 'ITEM', 'linventory_id' => 1, 'lin' => 100, 'lout' => 0, 'lwarehouse' => 'WH1', 'lrefno' => 'QA-STOCK']);
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SILVER-INQUIRY-REF', 'linqno' => 'INQ-SILVER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-12-03', 'ltime' => '12:00:00', 'lsubmitstat' => 'Submitted', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SILVER-INQUIRY-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 1000, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    $inquiryRepo = new App\Repositories\SalesInquiryRepository($db);
+    $silverOrder = $inquiryRepo->convertToSalesOrder(900001, 0, 'SILVER-INQUIRY-REF');
+    $assert((int) $silverOrder['order']['vip_applied'] === 1 && (float) $silverOrder['order']['total_to_pay'] === 900.0, 'inquiry-to-SO preserves the unused Silver discount');
+    $silverSlip = $repo->convertToDocument(900001, 0, $silverOrder['order']['sales_refno'], 'orderslip');
+    $silverLedger = $customerRepo->getCustomerLedger('SILVER-INQUIRY', 'detailed', 'all', null, null, 900001);
+    $assert($silverLedger['totals']['debit'] === 15900.0, 'full Silver inquiry-to-document flow bills 900 once plus the qualifier');
+    $assert(str_contains($silverLedger['rows'][1]['remarks'], '10% SILVER DISCOUNT'), 'full Silver flow displays the posted discount remark');
+
+    $seedOrder('SO-SILVER-SECOND', '');
+    $pdo->exec("UPDATE tbltransaction SET lcustomerid = 'SILVER-INQUIRY', ldate = '2026-12-03' WHERE lrefno = 'SO-SILVER-SECOND'");
+    (new App\Repositories\VipDocumentDiscountRepository($db))->upsertFromPayload(900001, 'sales_order', 'SO-SILVER-SECOND', 'SILVER-INQUIRY', '2026-12-03', 200.0, ['vip_applied' => 1, 'vip_tier' => 'silver', 'vip_percentage' => 10]);
+    $secondSilver = $repo->convertToDocument(900001, 0, 'SO-SILVER-SECOND', 'invoice');
+    $secondSilverVip = (new App\Repositories\VipDocumentDiscountRepository($db))->get('invoice', $secondSilver['document']['invoice']['invoice_refno']);
+    $assert($secondSilverVip['vip_applied'] === 0 && $secondSilverVip['total_to_pay'] === 200.0, 'excluding the same conversion never grants a second Silver benefit in the month');
+
+    // Discount annotations describe the saved posting without creating an adjustment.
+    $vip = new App\Repositories\VipDocumentDiscountRepository($db);
+    foreach (['orderslip' => 'silver', 'invoice' => 'gold'] as $type => $tier) {
+        $orderRef = 'SO-DISCOUNT-' . strtoupper($tier);
+        $seedOrder($orderRef, '');
+        $vip->upsertFromPayload(900001, 'sales_order', $orderRef, 'CUSTOMER', '2026-11-05', 200.0, [
+            'vip_applied' => 1, 'vip_tier' => $tier, 'vip_percentage' => 10,
+        ]);
+        $converted = $repo->convertToDocument(900001, 0, $orderRef, $type);
+        $docType = $type === 'invoice' ? 'invoice' : 'order_slip';
+        $docRef = (string) $converted['document'][$docType][$docType . '_refno'];
+        $table = $type === 'invoice' ? 'tblinvoice_list' : 'tbldelivery_receipt';
+        $expected = 'ADJUSTMENT: 10% ' . strtoupper($tier) . ' DISCOUNT AND ORDER REF: ' . $orderRef;
+        $findDiscountRow = static function (array $report) use ($docRef): array {
+            foreach ($report['rows'] as $row) if ($row['ref_no'] === $docRef) return $row;
+            throw new RuntimeException('Discounted debit missing');
+        };
+        $pdo->prepare("UPDATE tblledger SET lremarks = 'Original note' WHERE lrefno = ?")->execute([$docRef]);
+        $report = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $line = $findDiscountRow($report);
+        $assert($line['remarks'] === 'ORIGINAL NOTE; ' . $expected, $tier . ' remarks preserve the existing note and saved SO reference');
+        $assert($line['debit'] === 180.0, $tier . ' annotation leaves the already-discounted debit unchanged');
+        $assert($repo->convertToDocument(900001, 0, $orderRef, $type)['created'] === false, $tier . ' repeated conversion reuses its document');
+        $clone('tblledger', 'lrefno', $docRef, $docRef);
+        $clone($table, 'lrefno', $docRef, $docRef);
+        $repeated = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert(count(array_filter($repeated['rows'], static fn(array $r): bool => $r['ref_no'] === $docRef)) === 1, $tier . ' duplicate debit and header still yield one annotated row');
+        $assert($findDiscountRow($repeated)['remarks'] === $line['remarks'], $tier . ' repeated reads do not append duplicate remarks');
+        $assert($repeated['totals'] === $report['totals'], $tier . ' duplicate sources do not change totals during annotation');
+        $summaryReport = $customerRepo->getCustomerLedger('CUSTOMER', 'summary', 'all', null, null, 900001);
+        $assert($summaryReport['totals']['balance'] === $report['totals']['balance'], $tier . ' annotated detail still agrees with summary');
+        $pdo->prepare('UPDATE tblledger SET lremarks = ? WHERE lrefno = ?')->execute([$expected, $docRef]);
+        $alreadyAnnotated = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert($findDiscountRow($alreadyAnnotated)['remarks'] === $expected, $tier . ' already stored annotation is not repeated');
+        $pdo->prepare("UPDATE {$table} SET lstatus = 'Unposted' WHERE lrefno = ?")->execute([$docRef]);
+        $pdo->prepare("UPDATE tblledger SET lremarks = '' WHERE lrefno = ?")->execute([$docRef]);
+        $unposted = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert($findDiscountRow($unposted)['remarks'] === '', $tier . ' unposted source receives no discount label');
+        $pdo->prepare("UPDATE {$table} SET lstatus = 'Posted' WHERE lrefno = ?")->execute([$docRef]);
+        $pdo->prepare('UPDATE tblvip_document_discount SET lapplied = 0 WHERE ldocument_type = ? AND ldocument_refno = ?')->execute([$docType, $docRef]);
+        $notApplied = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert($findDiscountRow($notApplied)['remarks'] === '', $tier . ' eligible but unapplied benefit receives no discount label');
+        $pdo->prepare('UPDATE tblvip_document_discount SET lapplied = 1, lmain_id = 900002 WHERE ldocument_type = ? AND ldocument_refno = ?')->execute([$docType, $docRef]);
+        $foreign = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert($findDiscountRow($foreign)['remarks'] === '', $tier . ' another tenant discount is not disclosed');
+        $pdo->prepare('UPDATE tblvip_document_discount SET lmain_id = 900001, lpercentage = 7.50 WHERE ldocument_type = ? AND ldocument_refno = ?')->execute([$docType, $docRef]);
+        $custom = $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'all', null, null, 900001);
+        $assert(str_contains($findDiscountRow($custom)['remarks'], '7.5%'), $tier . ' uses recorded percentage instead of hardcoding ten percent');
+        $stored = $pdo->query('SELECT * FROM tblledger ORDER BY lid')->fetchAll(PDO::FETCH_ASSOC);
+        $customerRepo->getCustomerLedger('CUSTOMER', 'detailed', 'custom', '2026-11-01', '2026-11-30', 900001);
+        $assert($stored === $pdo->query('SELECT * FROM tblledger ORDER BY lid')->fetchAll(PDO::FETCH_ASSOC), $tier . ' annotation reads never modify ledger storage');
+    }
+    $assert(array_filter($allLedger['rows'], static fn(array $row): bool => str_contains($row['remarks'], 'ADJUSTMENT:')) === [], 'regular and non-sale ledger entries receive no VIP remark');
     echo "Sales document duplicate regression: {$passed} checks passed.\n";
 } finally {
     if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();

@@ -785,6 +785,12 @@ SQL;
                 $rawLedgerRows = $this->attachUnpostedSalesOrderLinks($rawLedgerRows, $mainId);
             }
 
+            $rawLedgerRows = $this->attachSalesDiscountRemarks(
+                $rawLedgerRows,
+                $mainId > 0 ? $mainId : (int) ($customer['lmain_id'] ?? 0),
+                $sessionId
+            );
+
             $detailedReport = CustomerLedgerCalculator::buildDetailedReport(
                 $rawLedgerRows,
                 date('Y-m-d'),
@@ -818,6 +824,86 @@ SQL;
             'summary_rows' => $summaryRows,
             'totals' => $totals,
         ];
+    }
+
+    /**
+     * Enrich existing debits after duplicate filtering. Never write an adjustment
+     * or infer an old document's discount from the customer's current VIP tier.
+     *
+     * @param list<array<string,mixed>> $rows
+     * @return list<array<string,mixed>>
+     */
+    private function attachSalesDiscountRemarks(array $rows, int $mainId, string $customerId): array
+    {
+        if ($mainId <= 0) return $rows;
+        $references = [];
+        foreach ($rows as $row) {
+            if (strtolower(trim((string) ($row['ltype'] ?? ''))) !== 'debit') continue;
+            $type = match (strtolower(trim((string) ($row['lref_name'] ?? '')))) {
+                'invoice' => 'invoice',
+                'order slip', 'order_slip' => 'order_slip',
+                default => '',
+            };
+            $ref = trim((string) ($row['lrefno'] ?? ''));
+            if ($type !== '' && $ref !== '') $references[$type][$ref] = true;
+        }
+        if ($references === []) return $rows;
+
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $remarks = [];
+        foreach ($references as $type => $refs) {
+            $table = $type === 'invoice' ? 'tblinvoice_list' : 'tbldelivery_receipt';
+            $posted = $type === 'invoice'
+                ? PostedSalesDocumentSql::invoiceIsPosted('h')
+                : PostedSalesDocumentSql::deliveryReceiptIsPosted('h');
+            $params = ['main_id' => $mainId, 'customer_id' => $customerId, 'type' => $type];
+            $placeholders = [];
+            foreach (array_keys($refs) as $index => $ref) {
+                $key = 'ref_' . $index;
+                $placeholders[] = ':' . $key;
+                $params[$key] = $ref;
+            }
+            $refSql = implode(', ', $placeholders);
+            $stmt = $this->db->pdo()->prepare(<<<SQL
+SELECT h.lrefno, h.lsales_no, h.lsales_refno, h.linvoice_no,
+       vip.ltier, vip.lpercentage
+FROM {$table} h
+INNER JOIN tblvip_document_discount vip
+    ON vip.lmain_id = h.lmain_id
+   AND vip.ldocument_type = :type
+   AND vip.ldocument_refno = h.lrefno
+WHERE h.lmain_id = :main_id AND h.lcustomerid = :customer_id
+  AND h.lrefno IN ({$refSql})
+  AND {$posted}
+  AND LOWER(TRIM(COALESCE(h.lstatus, ''))) = 'posted'
+  AND vip.lapplied = 1 AND vip.ldiscount_amount > 0
+  AND vip.lpercentage > 0 AND vip.lpercentage <= 100
+  AND LOWER(TRIM(vip.ltier)) IN ('silver', 'gold')
+ORDER BY h.lid ASC
+SQL);
+            $stmt->execute($params);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $discount) {
+                $ref = (string) $discount['lrefno'];
+                if (isset($remarks[$type][$ref])) continue;
+                $orderRef = trim((string) ($discount['lsales_no'] ?? ''))
+                    ?: (trim((string) ($discount['lsales_refno'] ?? ''))
+                        ?: trim((string) ($discount['linvoice_no'] ?? '')));
+                $percentage = rtrim(rtrim(number_format((float) $discount['lpercentage'], 2, '.', ''), '0'), '.');
+                $tier = strtoupper(trim((string) $discount['ltier']));
+                $remarks[$type][$ref] = "ADJUSTMENT: {$percentage}% {$tier} DISCOUNT AND ORDER REF: {$orderRef}";
+            }
+        }
+        foreach ($rows as &$row) {
+            if (strtolower(trim((string) ($row['ltype'] ?? ''))) !== 'debit') continue;
+            $type = str_replace(' ', '_', strtolower(trim((string) ($row['lref_name'] ?? ''))));
+            $remark = $remarks[$type][trim((string) ($row['lrefno'] ?? ''))] ?? '';
+            $existing = trim((string) ($row['lremarks'] ?? ''));
+            if ($remark !== '' && stripos($existing, $remark) === false) {
+                $row['lremarks'] = $existing === '' ? $remark : $existing . '; ' . $remark;
+            }
+        }
+        unset($row);
+        return $rows;
     }
 
     /**

@@ -230,7 +230,9 @@ final class VipDocumentDiscountRepository
         string $contactId,
         string $excludedType = '',
         string $excludedRefno = '',
-        bool $forUpdate = false
+        bool $forUpdate = false,
+        string $destinationType = '',
+        string $destinationRefno = ''
     ): array
     {
         $this->ensureTable();
@@ -311,6 +313,7 @@ LEFT JOIN tblvip_document_discount discount
  AND discount.ldocument_type = document.document_type
  AND discount.ldocument_refno = document.document_refno
 WHERE NOT (document.document_type = :excluded_type AND document.document_refno = :excluded_refno)
+  AND NOT (document.document_type = :destination_type AND document.document_refno = :destination_refno)
 {$lockingRead}
 SQL);
         $stmt->execute([
@@ -319,6 +322,8 @@ SQL);
             'sales_order_main_id' => $mainId,
             'excluded_type' => $excludedType,
             'excluded_refno' => $excludedRefno,
+            'destination_type' => $destinationType,
+            'destination_refno' => $destinationRefno,
             ...$receiptCustomerParams,
             ...$receiptVipCustomerParams,
             ...$invoiceCustomerParams,
@@ -506,7 +511,11 @@ SQL);
                     $contactId,
                     $excludedType !== '' ? $excludedType : $documentType,
                     $excludedRefno !== '' ? $excludedRefno : $documentRefno,
-                    true
+                    // Conversion may have already saved the destination VIP row.
+                    // Source and destination represent the same redemption.
+                    true,
+                    $documentType,
+                    $documentRefno
                 ),
                 true
             );
