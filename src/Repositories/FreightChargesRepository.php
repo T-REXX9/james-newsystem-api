@@ -705,8 +705,7 @@ SQL;
             $stmtItems = $pdo->prepare('DELETE FROM tbldebit_memo_items WHERE lrefno = :refno');
             $stmtItems->execute(['refno' => $refno]);
 
-            $stmtLedger = $pdo->prepare("DELETE FROM tblledger WHERE lrefno = :refno AND lcustomerid = :customer_id AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id AND lref_name = 'Freight Charges' AND ltype = 'Debit'");
-            $stmtLedger->execute(['refno' => $refno, 'customer_id' => (string) ($existing['lcustomer'] ?? ''), 'main_id' => $mainId]);
+            $this->deleteFreightChargeLedgerRows($pdo, $mainId, $refno);
 
             $pdo->commit();
         } catch (\Throwable $e) {
@@ -752,9 +751,9 @@ SQL;
                     $row['_repair_customer_id'] = $customerId;
                     $row['_repair_main_id'] = $mainId;
                     $row['_repair_refno'] = $group['refno'];
-                    $row['_repair_memo_id'] = $group['memo']['lid'];
-                    $row['_repair_memo_no'] = $group['memo']['ldm_no'];
-                    $row['_repair_memo_amount'] = $group['memo']['lamt'];
+                    $row['_repair_memo_id'] = $group['memo']['lid'] ?? null;
+                    $row['_repair_memo_no'] = $group['memo']['ldm_no'] ?? null;
+                    $row['_repair_memo_amount'] = $group['memo']['lamt'] ?? null;
                     $row['_repair_memo_date'] = $group['memo_date'];
                     $row['_repair_keep_lid'] = $group['keep_lid'];
                     $archiveRows[] = $row;
@@ -906,6 +905,57 @@ SQL;
             'customer_id' => $key['lcustomerid'],
         ]);
         $memos = $memoStmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($memos === []) {
+            $currentMemoStmt = $pdo->prepare(
+                'SELECT lcustomer, lstatus
+                 FROM tbldebit_memo
+                 WHERE lrefno = :refno
+                   AND CAST(COALESCE(lmain_id, 0) AS SIGNED) = :main_id' . $lockSql
+            );
+            $currentMemoStmt->execute([
+                'refno' => $key['lrefno'],
+                'main_id' => (int) $key['lmainid'],
+            ]);
+            $currentMemos = $currentMemoStmt->fetchAll(PDO::FETCH_ASSOC);
+            if (count($currentMemos) > 1 || (
+                $currentMemos !== []
+                && (
+                    (string) ($currentMemos[0]['lcustomer'] ?? '') !== (string) $key['lcustomerid']
+                    || strtolower(trim((string) ($currentMemos[0]['lstatus'] ?? ''))) !== 'pending'
+                )
+            )) {
+                return ['eligible' => false];
+            }
+
+            // A deleted/unposted memo has no canonical posting left to keep.
+            // Archive and remove every matching Freight Charges debit row.
+            $orphanRowsStmt = $pdo->prepare(
+                "SELECT * FROM tblledger
+                 WHERE lrefno = :refno
+                   AND lcustomerid = :customer_id
+                   AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id
+                   AND lref_name = 'Freight Charges'
+                   AND ltype = 'Debit'
+                 ORDER BY lid ASC" . $lockSql
+            );
+            $orphanRowsStmt->execute([
+                'refno' => $key['lrefno'],
+                'customer_id' => $key['lcustomerid'],
+                'main_id' => (int) $key['lmainid'],
+            ]);
+            $orphanRows = $orphanRowsStmt->fetchAll(PDO::FETCH_ASSOC);
+            if (count($orphanRows) < 2) {
+                return ['eligible' => false];
+            }
+
+            return [
+                'eligible' => true,
+                'memo' => null,
+                'memo_date' => null,
+                'keep_lid' => null,
+                'delete_rows' => $orphanRows,
+            ];
+        }
         if (count($memos) !== 1) {
             return ['eligible' => false];
         }
@@ -979,7 +1029,7 @@ SQL;
 
         return match (strtolower(trim($action))) {
             'post', 'approverecord' => $this->postRecord($mainId, $userId, $existing),
-            'unpost' => $this->unpostRecord($mainId, $userId, $refno, (string) ($existing['lcustomer'] ?? ''), (string) ($existing['lstatus'] ?? 'Posted')),
+            'unpost' => $this->unpostRecord($mainId, $userId, $refno, (string) ($existing['lstatus'] ?? 'Posted')),
             default => throw new RuntimeException('Unsupported action'),
         };
     }
@@ -1062,7 +1112,7 @@ SQL;
         ];
     }
 
-    private function unpostRecord(int $mainId, string $userId, string $refno, string $customerId, string $oldStatus): array
+    private function unpostRecord(int $mainId, string $userId, string $refno, string $oldStatus): array
     {
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
@@ -1070,8 +1120,7 @@ SQL;
             $update = $pdo->prepare('UPDATE tbldebit_memo SET lstatus = :status WHERE lrefno = :refno AND CAST(COALESCE(lmain_id, 0) AS SIGNED) = :main_id');
             $update->execute(['status' => 'Pending', 'refno' => $refno, 'main_id' => $mainId]);
 
-            $delete = $pdo->prepare("DELETE FROM tblledger WHERE lrefno = :refno AND lcustomerid = :customer_id AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id AND lref_name = 'Freight Charges' AND ltype = 'Debit'");
-            $delete->execute(['refno' => $refno, 'customer_id' => $customerId, 'main_id' => $mainId]);
+            $this->deleteFreightChargeLedgerRows($pdo, $mainId, $refno);
 
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, (int) $userId, 'Freight Charges', 'Unpost Freight Charges', $refno, '', $oldStatus, 'Pending');
@@ -1095,6 +1144,21 @@ SQL;
         $stmt->execute(['session_id' => $sessionId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row !== false ? $row : null;
+    }
+
+    /**
+     * Remove every ledger row linked to this tenant's freight-charge record.
+     * Historical/duplicate rows can have a stale customer, type, or reference
+     * label, so the record's internal reference and tenant are the reliable key.
+     */
+    private function deleteFreightChargeLedgerRows(PDO $pdo, int $mainId, string $refno): void
+    {
+        $delete = $pdo->prepare(
+            'DELETE FROM tblledger
+             WHERE lrefno = :refno
+               AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id'
+        );
+        $delete->execute(['refno' => $refno, 'main_id' => $mainId]);
     }
 
     private function nextDebitMemoCounter(): int
