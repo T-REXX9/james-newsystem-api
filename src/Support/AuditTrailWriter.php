@@ -28,7 +28,12 @@ final class AuditTrailWriter
         }
 
         try {
-            $auditRefno = $this->resolveAuditReference($mainId, $page, $refno);
+            // Prospect verification queries join this audit by customer session ID.
+            $isProspectVerification = trim($page) === 'Daily Call Monitoring Dashboard'
+                && trim($action) === 'Verify Prospect';
+            $auditRefno = $isProspectVerification
+                ? trim($refno)
+                : $this->resolveAuditReference($mainId, $page, $refno);
             $stmt = $this->pdo->prepare(
                 'INSERT INTO tblaudit_trail
                     (lmain_id, luser_id, lpage, laction, lrefno, lreason, lold_status, lnew_status, ldatetime)

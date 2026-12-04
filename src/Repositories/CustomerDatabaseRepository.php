@@ -931,7 +931,8 @@ SQL;
                 $this->insertContact($pdo, $mainId, $sessionId, $contact);
             }
 
-            (new AuditTrailWriter($pdo))->write(
+            $audit = new AuditTrailWriter($pdo);
+            $audit->write(
                 $mainId,
                 $userId,
                 'Customer Database',
@@ -939,6 +940,10 @@ SQL;
                 $sessionId,
                 $matches !== [] ? $overrideReason : ''
             );
+            if ((int) $insertParams['status'] === 3
+                && strcasecmp(trim($insertParams['verification']), 'Verified') === 0) {
+                $audit->write($mainId, $userId, 'Daily Call Monitoring Dashboard', 'Verify Prospect', $sessionId);
+            }
             $customer = $this->getCustomer($mainId, $sessionId) ?? [];
             if ($ownsTransaction) {
                 $pdo->commit();
