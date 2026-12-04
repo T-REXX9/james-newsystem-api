@@ -286,6 +286,46 @@ try {
         $assert($stored === $pdo->query('SELECT * FROM tblledger ORDER BY lid')->fetchAll(PDO::FETCH_ASSOC), $tier . ' annotation reads never modify ledger storage');
     }
     $assert(array_filter($allLedger['rows'], static fn(array $row): bool => str_contains($row['remarks'], 'ADJUSTMENT:')) === [], 'regular and non-sale ledger entries receive no VIP remark');
+    $insert('tblpatient', ['lmain_id' => 900001, 'lsessionid' => 'VIP-REPOST', 'lcompany' => 'VIP repost customer', 'ldeleted' => 0]);
+    $seedOrder('SO-VIP-REPOST', 'TT-01572');
+    $pdo->exec("UPDATE tbltransaction SET lcustomerid = 'VIP-REPOST' WHERE lrefno = 'SO-VIP-REPOST'");
+    $pdo->exec("UPDATE tbltransaction_item SET lqty = 6, lprice = 1500 WHERE lrefno = 'SO-VIP-REPOST'");
+    $converted = $repo->convertToDocument(900001, 0, 'SO-VIP-REPOST', 'invoice');
+    $invoice = $converted['document']['invoice'];
+    $invoiceRef = $invoice['invoice_refno'];
+    $vip->upsertFromPayload(900001, 'invoice', $invoiceRef, 'VIP-REPOST', '2026-11-05', 0.0, [
+        'vip_applied' => 1, 'vip_tier' => 'silver', 'vip_percentage' => 10,
+    ]);
+    $getDebits = $pdo->prepare("SELECT ldebit FROM tblledger WHERE lrefno = ? AND ltype = 'Debit'");
+    $getDebits->execute([$invoiceRef]);
+    $assert(array_map('floatval', $getDebits->fetchAll(PDO::FETCH_COLUMN)) === [9000.0], 'fixture starts with an applied percentage and a full-price debit');
+
+    $invoiceRepository = new InvoiceRepository($db);
+    $invoiceRepository->applyAction(900001, $invoiceRef, 'post', []);
+    $getDebits->execute([$invoiceRef]);
+    $assert(array_map('floatval', $getDebits->fetchAll(PDO::FETCH_COLUMN)) === [8100.0], 'posting recalculates a stale saved discount and corrects the existing debit');
+    $assert($vip->get('invoice', $invoiceRef)['vip_discount_amount'] === 900.0, 'posting synchronizes the discount amount used in reports');
+
+    $invoiceRepository->applyAction(900001, $invoiceRef, 'unpost', []);
+    $getDebits->execute([$invoiceRef]);
+    $assert($getDebits->fetchAll(PDO::FETCH_COLUMN) === [], 'unposting the discounted invoice withdraws its debit');
+    $reposted = $repo->convertToDocument(900001, 0, 'SO-VIP-REPOST', 'invoice')['document']['invoice'];
+    $getDebits->execute([$reposted['invoice_refno']]);
+    $assert($reposted['invoice_no'] === $invoice['invoice_no'], 'reposting preserves the invoice number');
+    $assert(array_map('floatval', $getDebits->fetchAll(PDO::FETCH_COLUMN)) === [8100.0], 'reposting carries the applied invoice discount onto exactly one net debit');
+    $repostedLedger = $customerRepo->getCustomerLedger('VIP-REPOST', 'detailed', 'all', null, null, 900001);
+    $assert(count($repostedLedger['rows']) === 1
+        && $repostedLedger['totals']['debit'] === 8100.0
+        && str_contains($repostedLedger['rows'][0]['remarks'], '10% SILVER DISCOUNT'),
+        'customer ledger shows the net invoice and its Silver discount without an adjustment');
+    $clone('tblinvoice_list', 'lrefno', $reposted['invoice_refno'], $reposted['invoice_refno']);
+    $clone('tblinvoice_itemrec', 'linvoice_refno', $reposted['invoice_refno'], $reposted['invoice_refno']);
+    $reject(
+        fn() => $invoiceRepository->applyAction(900001, $reposted['invoice_refno'], 'post', []),
+        'multiple active headers'
+    );
+    $getDebits->execute([$reposted['invoice_refno']]);
+    $assert(array_map('floatval', $getDebits->fetchAll(PDO::FETCH_COLUMN)) === [8100.0], 'ambiguous legacy duplicates leave the original net debit intact');
     echo "Sales document duplicate regression: {$passed} checks passed.\n";
 } finally {
     if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();

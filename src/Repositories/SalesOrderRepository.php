@@ -961,6 +961,28 @@ SQL;
                 ? $lastLinkedDocumentType
                 : SalesDocumentNumberReuse::inferLegacyType($lastLinkedDocumentNo);
 
+            $order = $existing['order'];
+            $invoiceRef = trim((string) ($order['invoice_refno'] ?? ''));
+            if ($invoiceRef !== '') {
+                $invoice = (new InvoiceRepository($this->db))->getInvoice($mainId, $invoiceRef)['invoice'] ?? [];
+                $customerId = (string) $order['contact_id'];
+                if ((int) ($invoice['vip_applied'] ?? 0) === 1
+                    && ($invoice['contact_id'] ?? '') === $customerId
+                    && ($invoice['order_id'] ?? '') === $salesRefno) {
+                    // Unposting deletes the invoice. Keep its applied benefit
+                    // on the same sale so the replacement can inherit it.
+                    (new VipDocumentDiscountRepository($this->db))->copyTo(
+                        $mainId,
+                        'invoice',
+                        $invoiceRef,
+                        'sales_order',
+                        $salesRefno,
+                        $customerId,
+                        (string) $order['sales_date'],
+                        (float) $existing['summary']['grand_total']
+                    );
+                }
+            }
             $this->cleanupLinkedDocumentsForSalesOrder($salesRefno);
             $set[] = "lsubmitstat = 'Pending'";
             $set[] = "ltransaction_status = 'Pending'";
@@ -1336,17 +1358,6 @@ SQL;
         $doc = $created['invoice'] ?? [];
         $docRef = (string) ($doc['invoice_refno'] ?? '');
         $docNo = (string) ($doc['invoice_no'] ?? '');
-        $grandTotal = (float) (($created['summary']['grand_total'] ?? 0));
-        (new VipDocumentDiscountRepository($this->db))->copyTo(
-            $mainId,
-            'sales_order',
-            $salesRefno,
-            'invoice',
-            $docRef,
-            (string) ($order['contact_id'] ?? ''),
-            (string) ($order['sales_date'] ?? ''),
-            $grandTotal
-        );
         $this->insertDocumentLedgerDebit(
             $mainId,
             $userId,

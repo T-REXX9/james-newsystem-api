@@ -105,6 +105,7 @@ $insertPostedInvoiceSpend('customer-silver-legacy', 15000, 'inv-silver-legacy-au
 $insertPostedInvoiceSpend('customer-silver-legacy-order-slip', 15000, 'inv-silver-legacy-order-slip-august');
 $insertPostedInvoiceSpend('customer-silver-merged', 15000, 'inv-silver-merged-august');
 $insertPostedInvoiceSpend('customer-silver-sales-order', 15000, 'inv-silver-sales-order-august');
+$insertPostedInvoiceSpend('customer-silver-legacy-open-order', 15000, 'inv-silver-legacy-open-order-august');
 $insertPostedInvoiceSpend('customer-silver-cancelled-order', 15000, 'inv-silver-cancelled-order-august');
 $insertPostedInvoiceSpend('old-customer-silver-merged', 15000, 'inv-silver-legacy-merged-august');
 $insertPostedInvoiceSpend('customer-gold-legacy', 30000, 'inv-gold-legacy-august');
@@ -121,7 +122,8 @@ $pdo->exec("INSERT INTO tblvip_document_discount VALUES
     (12, 7, 'sales_order', 'so-silver-cancelled', 'customer-silver-cancelled-order', '2026-09-15', 1, 'silver')");
 $pdo->exec("INSERT INTO tbltransaction VALUES
     (7, 'so-silver-redeemed', '2026-09-15', 'customer-silver-sales-order', 0, 0, 'Submitted', 'Unposted'),
-    (7, 'so-silver-cancelled', '2026-09-15', 'customer-silver-cancelled-order', 0, 1, 'Cancelled', 'Cancelled')");
+    (7, 'so-silver-cancelled', '2026-09-15', 'customer-silver-cancelled-order', 0, 1, 'Cancelled', 'Cancelled'),
+    (7, 'so-silver-legacy-open', '2026-09-15', 'customer-silver-legacy-open-order', 0, 0, 'Approved', 'Unposted')");
 $pdo->exec("INSERT INTO tbldelivery_receipt VALUES
     (7, 'os-silver-redeemed', 'customer-silver-redeemed', '2026-09-10', 0, 'Posted'),
     (7, 'os-silver-merged-september', 'old-customer-id', '2026-09-10', 0, 'Posted'),
@@ -181,6 +183,10 @@ $cancelledSalesOrderPayload = $resolveForCustomer('customer-silver-cancelled-ord
 if (($cancelledSalesOrderPayload['vip_tier'] ?? '') !== 'silver' || (int) ($cancelledSalesOrderPayload['vip_applied'] ?? 0) !== 1) {
     throw new RuntimeException('A cancelled Silver Sales Order incorrectly redeemed the current benefit month: ' . json_encode($cancelledSalesOrderPayload));
 }
+$legacyOpenOrderPayload = $resolveForCustomer('customer-silver-legacy-open-order');
+if (($legacyOpenOrderPayload['vip_tier'] ?? '') !== 'silver' || (int) ($legacyOpenOrderPayload['vip_applied'] ?? 0) !== 1) {
+    throw new RuntimeException('A legacy open order without a discount consumed Silver: ' . json_encode($legacyOpenOrderPayload));
+}
 $salesOrderMonthsExcludingItself = $vipRepository->redeemedSilverBenefitMonths(
     7,
     'customer-silver-sales-order',
@@ -207,3 +213,4 @@ echo "PASS: legacy Silver redemption follows customer merge history without VIP 
 echo "PASS: active Silver Sales Orders redeem the benefit month\n";
 echo "PASS: cancelled Silver Sales Orders do not redeem the benefit month\n";
 echo "PASS: a Sales Order is excluded when resolving its own redemption\n";
+echo "PASS: an open order without VIP metadata does not consume Silver\n";

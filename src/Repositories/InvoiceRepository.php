@@ -862,35 +862,53 @@ FROM tblinvoice_list inv
 WHERE inv.lmain_id = :main_id
   AND inv.lrefno = :invoice_refno
   AND {$postedCondition}
-LIMIT 1
+LIMIT 2
 SQL);
         $invoiceStmt->execute([
             'main_id' => (string) $mainId,
             'invoice_refno' => $invoiceRefno,
         ]);
-        $invoice = $invoiceStmt->fetch(PDO::FETCH_ASSOC);
-        if ($invoice === false) {
+        $invoices = $invoiceStmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($invoices === []) {
             return;
         }
+        if (count($invoices) > 1) {
+            throw new RuntimeException('Invoice has multiple active headers for the same reference; reconcile them before posting or editing');
+        }
+        $invoice = $invoices[0];
 
         $totalStmt = $pdo->prepare(<<<'SQL'
-SELECT COALESCE(SUM(COALESCE(ii.lqty, 0) * COALESCE(ii.lprice, 0)
-    * CASE WHEN LOWER(COALESCE(inv.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END), 0)
-FROM tblinvoice_list inv
-INNER JOIN tblinvoice_itemrec ii ON ii.linvoice_refno = inv.lrefno
-WHERE inv.lmain_id = :main_id
-  AND inv.lrefno = :invoice_refno
+SELECT COALESCE(SUM(COALESCE(ii.lqty, 0) * COALESCE(ii.lprice, 0)), 0)
+FROM tblinvoice_itemrec ii
+WHERE ii.linvoice_refno = :invoice_refno
 SQL);
-        $totalStmt->execute([
-            'main_id' => (string) $mainId,
-            'invoice_refno' => $invoiceRefno,
-        ]);
-        $amount = (float) $totalStmt->fetchColumn();
+        $totalStmt->execute(['invoice_refno' => $invoiceRefno]);
+        $subtotal = round((float) $totalStmt->fetchColumn(), 2);
+        $amount = strtolower(trim((string) $invoice['tax_type'])) === 'exclusive'
+            ? round($subtotal * 1.12, 2)
+            : $subtotal;
         $vip = (new VipDocumentDiscountRepository($this->db))->get('invoice', $invoiceRefno);
-        if ($vip !== null && (int) ($vip['vip_applied'] ?? 0) > 0) {
-            $amount = VipDocumentDiscount::billedAmount($amount, (float) ($vip['vip_discount_amount'] ?? 0));
+        if ($vip !== null && $vip['vip_applied'] > 0) {
+            // Match the invoice total, which calculates the approved discount
+            // from the current lines and the saved percentage.
+            $discount = VipDocumentDiscount::compute($subtotal, $vip['vip_tier'], $vip['vip_percentage'], true);
+            $amount = VipDocumentDiscount::billedAmount($amount, $discount['discount_amount']);
+            if ($vip['vip_discount_amount'] !== $discount['discount_amount']
+                || $vip['total_to_pay'] !== $discount['total_to_pay']) {
+                $refresh = $pdo->prepare(<<<'SQL'
+UPDATE tblvip_document_discount
+SET ldiscount_amount = :discount_amount, ltotal_to_pay = :total_to_pay
+WHERE lmain_id = :main_id AND ldocument_type = 'invoice'
+  AND ldocument_refno = :invoice_refno AND lapplied = 1
+SQL);
+                $refresh->execute([
+                    'discount_amount' => $discount['discount_amount'],
+                    'total_to_pay' => $discount['total_to_pay'],
+                    'main_id' => $mainId,
+                    'invoice_refno' => $invoiceRefno,
+                ]);
+            }
         }
-        $amount = round($amount, 2);
 
         $ledgerStmt = $pdo->prepare(<<<'SQL'
 SELECT lid

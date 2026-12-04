@@ -349,9 +349,10 @@ SQL);
                 continue;
             }
 
-            // Without an explicit VIP record, only infer redemption from a
-            // legacy document owned by this exact customer ID.
-            if (!in_array((string) ($row['customer_id'] ?? ''), $customerIds, true)) {
+            // Only a final sales document can imply a legacy redemption.
+            // A Sales Order needs an explicit applied discount to reserve it.
+            if ($row['document_type'] === 'sales_order'
+                || !in_array((string) ($row['customer_id'] ?? ''), $customerIds, true)) {
                 continue;
             }
 
