@@ -754,7 +754,7 @@ SQL;
         ) AS body,
         merge_request.completed_at AS created_at,
         COALESCE(NULLIF(TRIM(CONCAT(COALESCE(approver.lfname, ''), ' ', COALESCE(approver.llname, ''))), ''), 'Master User') AS author_name,
-        'Agent Sales Report (Customer Merge)' AS source_label,
+        'Call Report (Customer Merge)' AS source_label,
         merge_request.id AS activity_id,
         2 AS activity_source_order
     FROM customer_merge_requests merge_request
@@ -937,8 +937,8 @@ sales_report_activity AS (
         t.created_at,
         NULLIF(TRIM(t.agent_name), '') AS author_name,
         CASE
-            WHEN NULLIF(TRIM(t.outcome), '') IS NULL THEN 'Agent Sales Report'
-            ELSE CONCAT('Agent Sales Report (', TRIM(t.outcome), ')')
+            WHEN NULLIF(TRIM(t.outcome), '') IS NULL THEN 'Call Report'
+            ELSE CONCAT('Call Report (', TRIM(t.outcome), ')')
         END AS source_label,
         t.id AS activity_id,
         0 AS activity_source_order

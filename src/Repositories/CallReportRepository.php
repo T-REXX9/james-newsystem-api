@@ -170,7 +170,7 @@ final class CallReportRepository
             throw new HttpException(404, 'Report thread was not found.');
         }
         if (!empty($thread['report_deleted_at'])) {
-            throw new HttpException(409, 'A deleted Agent Sales Report cannot receive new replies.');
+            throw new HttpException(409, 'A deleted Call Report cannot receive new replies.');
         }
 
         if ($senderRole !== 'master' && $senderRole !== 'agent') {
@@ -270,7 +270,7 @@ final class CallReportRepository
     }
 
     /**
-     * One chronological Agent Sales Report conversation per customer/prospect.
+     * One chronological Call Report conversation per customer/prospect.
      * Merges call-report threads, replies, and legacy management-instruction / staff-comment logs.
      *
      * @return array{contact_id: string, messages: list<array<string, mixed>>, unread_count: int}
@@ -501,7 +501,7 @@ final class CallReportRepository
                 $select->execute(['id' => $recordId, 'main_id' => $mainId, 'contact_id' => $contactId]);
                 $record = $select->fetch(PDO::FETCH_ASSOC);
                 if (!is_array($record) || trim((string) ($record['call_log_entry_id'] ?? '')) === '') {
-                    throw new HttpException(404, 'Persisted Agent Sales Report message was not found.');
+                    throw new HttpException(404, 'Persisted Call Report message was not found.');
                 }
                 if ((int) ($record['agent_user_id'] ?? 0) !== $userId) {
                     throw new HttpException(403, 'You can only edit your own messages.');
@@ -527,7 +527,7 @@ final class CallReportRepository
                 $select->execute(['id' => $recordId, 'main_id' => $mainId, 'contact_id' => $contactId]);
                 $record = $select->fetch(PDO::FETCH_ASSOC);
                 if (!is_array($record)) {
-                    throw new HttpException(404, 'Persisted Agent Sales Report message was not found.');
+                    throw new HttpException(404, 'Persisted Call Report message was not found.');
                 }
                 if ((string) ($record['sender_role'] ?? '') === 'master'
                     && str_starts_with(trim((string) ($record['body'] ?? '')), 'Priority List Override:')) {
@@ -556,19 +556,19 @@ final class CallReportRepository
         foreach ($conversation['messages'] as $message) {
             if ((string) ($message['id'] ?? '') === $conversationMessageId) return $message;
         }
-        throw new HttpException(500, 'Updated Agent Sales Report message could not be reloaded.');
+        throw new HttpException(500, 'Updated Call Report message could not be reloaded.');
     }
 
     /** @return list<array{body: string, actor_user_id: string, actor_name: string, edited_at: string}> */
     public function getConversationMessageEditHistory(int $mainId, string $contactId, string $conversationMessageId, int $viewerUserId): array
     {
         if (!$this->isMasterUser($viewerUserId, $mainId)) {
-            throw new HttpException(403, 'Only the Master User can view Agent Sales Report edit history.');
+            throw new HttpException(403, 'Only the Master User can view Call Report edit history.');
         }
         $isReport = str_starts_with($conversationMessageId, 'report:');
         $rawId = $isReport ? substr($conversationMessageId, 7) : $conversationMessageId;
         if (preg_match('/^[1-9][0-9]*$/D', $rawId) !== 1) {
-            throw new HttpException(422, 'Only persisted Agent Sales Report messages have edit history.');
+            throw new HttpException(422, 'Only persisted Call Report messages have edit history.');
         }
         $recordId = (int) $rawId;
         $lookup = $this->db->pdo()->prepare($isReport
@@ -576,7 +576,7 @@ final class CallReportRepository
             : 'SELECT m.id FROM call_report_messages m INNER JOIN call_report_threads t ON t.id = m.thread_id WHERE m.id = :id AND t.main_id = :main_id AND t.contact_id = :contact_id AND m.deleted_at IS NULL LIMIT 1');
         $lookup->execute(['id' => $recordId, 'main_id' => $mainId, 'contact_id' => $contactId]);
         if (!$lookup->fetchColumn()) {
-            throw new HttpException(404, 'Agent Sales Report message was not found.');
+            throw new HttpException(404, 'Call Report message was not found.');
         }
         $history = $this->db->pdo()->prepare(
             'SELECT previous_body, actor_user_id, actor_name, edited_at
@@ -618,7 +618,7 @@ final class CallReportRepository
     public function deleteConversationMessage(int $mainId, string $contactId, string $conversationMessageId, int $deletedByUserId, string $reason): array
     {
         if (!$this->isMasterUser($deletedByUserId, $mainId)) {
-            throw new HttpException(403, 'Only the Master User can delete Agent Sales Report messages.');
+            throw new HttpException(403, 'Only the Master User can delete Call Report messages.');
         }
         $reason = trim($reason);
         if ($reason === '' || strlen($reason) > 2000) {
@@ -628,7 +628,7 @@ final class CallReportRepository
         $isReport = str_starts_with($conversationMessageId, 'report:');
         $rawRecordId = $isReport ? substr($conversationMessageId, 7) : $conversationMessageId;
         if (preg_match('/^[1-9][0-9]*$/D', $rawRecordId) !== 1) {
-            throw new HttpException(422, 'Only persisted Agent Sales Report messages can be deleted.');
+            throw new HttpException(422, 'Only persisted Call Report messages can be deleted.');
         }
         $recordId = (int) $rawRecordId;
 
@@ -644,7 +644,7 @@ final class CallReportRepository
             $select->execute(['id' => $recordId, 'main_id' => $mainId, 'contact_id' => $contactId]);
             $record = $select->fetch(PDO::FETCH_ASSOC);
             if (!is_array($record)) {
-                throw new HttpException(404, 'Agent Sales Report message was not found or was already deleted.');
+                throw new HttpException(404, 'Call Report message was not found or was already deleted.');
             }
             if (!$isReport
                 && (string) ($record['sender_role'] ?? '') === 'master'
@@ -672,7 +672,7 @@ final class CallReportRepository
             ]);
             $auditId = (int) $pdo->lastInsertId();
             if ($auditId <= 0) {
-                throw new HttpException(500, 'Agent Sales Report deletion audit could not be recorded.');
+                throw new HttpException(500, 'Call Report deletion audit could not be recorded.');
             }
             $centralAudit = $pdo->prepare(
                 'INSERT INTO tblaudit_trail
@@ -729,9 +729,9 @@ final class CallReportRepository
                      )'
                 );
                 $notification->execute([
-                    'title' => 'Agent Sales Report Deleted',
+                    'title' => 'Call Report Deleted',
                     'message' => substr(sprintf(
-                        'A Master User deleted your Agent Sales Report for %s. Reason: %s',
+                        'A Master User deleted your Call Report for %s. Reason: %s',
                         $customerName,
                         $reason
                     ), 0, 500),
@@ -749,7 +749,7 @@ final class CallReportRepository
                 : $pdo->prepare('UPDATE call_report_messages SET deleted_at = NOW(), deleted_by = :user_id, delete_reason = :reason WHERE id = :id');
             $update->execute(['user_id' => $deletedByUserId, 'reason' => $reason, 'id' => $recordId]);
             if ($update->rowCount() !== 1) {
-                throw new HttpException(409, 'Agent Sales Report message could not be deleted.');
+                throw new HttpException(409, 'Call Report message could not be deleted.');
             }
             $pdo->commit();
         } catch (\Throwable $error) {
@@ -875,7 +875,7 @@ GROUP BY t.contact_id";
     }
 
     /**
-     * Return the contacts that have any Agent Sales Report activity. This is
+     * Return the contacts that have any Call Report activity. This is
      * deliberately independent of read state: a manager must still be able to
      * find a report after opening its notification.
      *
@@ -1259,7 +1259,7 @@ SQL;
 
             $notifications->dispatchWorkflow([
                 'targetUserIds' => $this->resolveMasterUserIds($mainId),
-                'title' => sprintf('Agent Sales Report - %s', $customerName),
+                'title' => sprintf('Call Report - %s', $customerName),
                 'message' => $message,
                 'type' => 'info',
                 'category' => 'notification',
@@ -1323,7 +1323,7 @@ SQL;
 
             $notifications->create([
                 'recipient_id' => $agentUserId,
-                'title' => sprintf('Agent Sales Report Reply - %s', $customerName),
+                'title' => sprintf('Call Report Reply - %s', $customerName),
                 'message' => $notificationMessage,
                 'type' => 'info',
                 'category' => 'notification',
@@ -1361,7 +1361,7 @@ SQL;
 
             $notifications->dispatchWorkflow([
                 'targetUserIds' => $this->resolveMasterUserIds($mainId),
-                'title' => sprintf('Agent Sales Report - %s', $customerName),
+                'title' => sprintf('Call Report - %s', $customerName),
                 'message' => sprintf(
                     '%s sent a message about %s. %s',
                     $senderName !== '' ? $senderName : 'A sales agent',
@@ -1523,14 +1523,14 @@ SQL;
         if ($this->resolveAssignedAgentId($mainId, $contactId) === $senderUserId) {
             return true;
         }
-        if ($this->agentIsAssignedToContactTeam($mainId, $contactId, $senderUserId)) {
+        if ($this->accountIsAssignedToContactTeam($mainId, $contactId, $senderUserId)) {
             return true;
         }
 
         return $this->hasTodaysCallClaim($mainId, $contactId, $senderUserId);
     }
 
-    private function agentIsAssignedToContactTeam(int $mainId, string $contactId, int $agentUserId): bool
+    private function accountIsAssignedToContactTeam(int $mainId, string $contactId, int $agentUserId): bool
     {
         if ($mainId <= 0 || $contactId === '' || $agentUserId <= 0) {
             return false;
@@ -1544,9 +1544,6 @@ SQL;
                AND CAST(COALESCE(a.lmother_id, 0) AS SIGNED) = :account_main_id
                AND COALESCE(a.lstatus, 0) = 1
                AND COALESCE(a.larchieve, 0) = 0
-             INNER JOIN tblusertype agent_type
-                ON agent_type.lid = a.ltype
-               AND LOWER(TRIM(REGEXP_REPLACE(COALESCE(agent_type.ltype_name, ''), '[[:space:]]+', ' '))) IN ('sales agent', 'sales person', 'salesperson')
              INNER JOIN tblteamstaff team
                 ON team.lid = CAST(COALESCE(a.lteam, 0) AS SIGNED)
                AND team.lmain_id = p.lmain_id
@@ -1629,6 +1626,15 @@ SQL;
         if ($fallbackThreadId > 0 && !$claimingNonAssignee) {
             return $fallbackThreadId;
         }
+        if (
+            $senderRole === 'agent'
+            && $assignedAgentId !== $senderUserId
+            && !$claimingNonAssignee
+            && !$this->accountIsAssignedToContactTeam($mainId, $contactId, $senderUserId)
+        ) {
+            throw new HttpException(403, 'You are not assigned to this customer or its team.');
+        }
+
         // Agents who claimed/called must own the new conversation shell so their
         // first message is not blocked by a mismatched permanently-assigned agent.
         $agentUserId = $senderRole === 'agent'

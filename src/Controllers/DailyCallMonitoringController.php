@@ -821,7 +821,7 @@ final class DailyCallMonitoringController
             throw new HttpException(403, 'Invalid account scope');
         }
         if ((string) ($claims['user_type'] ?? '') !== '1') {
-            throw new HttpException(403, 'Only the Master User can delete Agent Sales Report messages.');
+            throw new HttpException(403, 'Only the Master User can delete Call Report messages.');
         }
         $this->repo->assertCustomerViewAccess($mainId, $contactId, $viewerUserId);
         return $this->callReportRepo->deleteConversationMessage($mainId, $contactId, $messageId, $viewerUserId, $reason);
@@ -842,7 +842,7 @@ final class DailyCallMonitoringController
             throw new HttpException(403, 'Invalid account scope');
         }
         if (!$this->repo->isSalesAgentAccount($mainId, $viewerUserId)) {
-            throw new HttpException(403, 'Only sales agents can edit their own Agent Sales Report messages.');
+            throw new HttpException(403, 'Only sales agents can edit their own Call Report messages.');
         }
         $this->repo->assertCustomerViewAccess($mainId, $contactId, $viewerUserId);
         return $this->callReportRepo->updateAgentConversationMessage(
