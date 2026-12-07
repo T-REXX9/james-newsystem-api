@@ -1,11 +1,11 @@
--- Run manually against the database that ran the original migration 081.
--- First import its pre-081 backup into inventory_audit_pre_081 on the same server.
+-- Runs after migration 081 when the pre-081 backup is staged on the same server.
+-- Import the backup into inventory_audit_pre_081 to enable recovery.
 -- Pause inventory writes during recovery. Existing destination rows take precedence.
 
 DROP PROCEDURE IF EXISTS restore_december_inventory_audits_082;
 DELIMITER //
 CREATE PROCEDURE restore_december_inventory_audits_082()
-BEGIN
+recovery: BEGIN
     DECLARE keep_from DATE DEFAULT '2026-12-01';
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -18,6 +18,13 @@ BEGIN
             WHERE table_schema = DATABASE() AND engine = 'InnoDB'
               AND table_name IN ('tblstock_adjustment', 'tblstock_adjustment_item', 'tblinventory_logs')) <> 3 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Run recovery on the destination after migration 081';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.schemata WHERE schema_name = 'inventory_audit_pre_081'
+    ) THEN
+        SELECT '[SKIP] 082 restore pending: inventory_audit_pre_081 is missing or inaccessible' AS recovery_status;
+        LEAVE recovery;
     END IF;
 
     IF NOT EXISTS (
