@@ -162,6 +162,14 @@ final class DailyCallMonitoringController
         return $this->repo->getCompanyDoNotContactCustomersForAgent($mainId, $viewerUserId);
     }
 
+    public function callBookmark(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = $this->authenticatedMainId($body, []);
+        $userId = $this->authenticatedViewerUserId($body);
+
+        return ['contact_id' => $this->repo->getDailyCallBookmark($mainId, $userId)];
+    }
+
     public function setCallBookmark(array $params = [], array $query = [], array $body = []): array
     {
         $claims = (array) ($body['__auth_claims'] ?? []);

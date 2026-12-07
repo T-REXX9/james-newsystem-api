@@ -1050,6 +1050,7 @@ function app_router(): Router
     $router->get('/api/v1/daily-call-monitoring/owner-snapshot', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'ownerSnapshot']));
     $router->get('/api/v1/daily-call-monitoring/agent-snapshot', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'agentSnapshot']));
     $router->get('/api/v1/daily-call-monitoring/do-not-contact-customers', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'companyDoNotContactCustomers']));
+    $router->get('/api/v1/daily-call-monitoring/call-bookmark', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'callBookmark']));
     $router->patch('/api/v1/daily-call-monitoring/call-bookmark', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'setCallBookmark']));
     $router->patch('/api/v1/daily-call-monitoring/do-not-contact-flag', $requireActionAuth([$dailyCallMonitoringController, 'setDoNotContactFlag'], 'Daily Call Monitoring Dashboard', 'edit'));
     $router->patch('/api/v1/daily-call-monitoring/do-not-contact-flags/bulk', $requireActionAuth([$dailyCallMonitoringController, 'setDoNotContactFlagsBulk'], 'Daily Call Monitoring Dashboard', 'edit'));
