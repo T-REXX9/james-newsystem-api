@@ -1,12 +1,13 @@
 -- One-time Topnotch cleanup. Run while inventory writes are paused.
--- Keep the latest posted audit on December 1, 2026 (SA26-3182) by reference:
--- some of its detail rows were saved on a later date.
+-- Keep audits dated December 1, 2026 onward and all rows linked to them.
+-- For orphan rows, use the date on the detail or movement itself.
 -- Stock balances derived from inventory logs will reflect the deleted movements.
 
 DROP PROCEDURE IF EXISTS cleanup_legacy_inventory_081;
 DELIMITER //
 CREATE PROCEDURE cleanup_legacy_inventory_081()
 BEGIN
+    DECLARE keep_from DATE DEFAULT '2026-12-01';
     DECLARE keep_ref VARCHAR(255) DEFAULT '2026120116361783637';
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -28,7 +29,7 @@ BEGIN
             WHERE lrefno = keep_ref
               AND ladjustment_number = 'SA26-3182'
               AND lstatus = 'Posted'
-              AND ldatetime >= '2026-12-01'
+              AND ldatetime >= keep_from
               AND ldatetime < '2026-12-02'
               AND COALESCE(ladjustment_type, 'physical_count') = 'physical_count'
         )
@@ -63,17 +64,17 @@ BEGIN
     FROM tblinventory_logs AS log
     LEFT JOIN tblstock_adjustment AS adjustment ON adjustment.lrefno = log.lrefno
     WHERE log.ltransaction_type = 'Stock Adjustment'
-      AND NOT (log.lrefno <=> keep_ref)
+      AND COALESCE(IF(adjustment.lid IS NULL, log.ldateadded, adjustment.ldatetime) >= keep_from, 0) = 0
       AND COALESCE(adjustment.ladjustment_type, 'physical_count') = 'physical_count';
 
     DELETE item
     FROM tblstock_adjustment_item AS item
     LEFT JOIN tblstock_adjustment AS adjustment ON adjustment.lrefno = item.ladjustment_refno
-    WHERE NOT (item.ladjustment_refno <=> keep_ref)
+    WHERE COALESCE(IF(adjustment.lid IS NULL, item.ldatetime, adjustment.ldatetime) >= keep_from, 0) = 0
       AND COALESCE(adjustment.ladjustment_type, 'physical_count') = 'physical_count';
 
     DELETE FROM tblstock_adjustment
-    WHERE NOT (lrefno <=> keep_ref)
+    WHERE (ldatetime IS NULL OR ldatetime < keep_from)
       AND COALESCE(ladjustment_type, 'physical_count') = 'physical_count';
 
     COMMIT;
