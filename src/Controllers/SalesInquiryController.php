@@ -25,8 +25,23 @@ final class SalesInquiryController
         $status = trim((string) ($query['status'] ?? 'active'));
         $page = max(1, (int) ($query['page'] ?? 1));
         $perPage = max(1, (int) ($query['per_page'] ?? 50));
+        $dateFrom = $this->normalizeListDate($query['date_from'] ?? '');
+        $dateTo = $this->normalizeListDate($query['date_to'] ?? '');
 
-        return $this->repo->listInquiries($mainId, $search, $status, $page, $perPage);
+        return $this->repo->listInquiries($mainId, $search, $status, $page, $perPage, '', $dateFrom, $dateTo);
+    }
+
+    private function normalizeListDate(mixed $value): string
+    {
+        $date = trim((string) $value);
+        if ($date === '') {
+            return '';
+        }
+        $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if ($parsed === false || $parsed->format('Y-m-d') !== $date) {
+            throw new HttpException(422, 'date_from and date_to must use YYYY-MM-DD');
+        }
+        return $date;
     }
 
     public function show(array $params = [], array $query = [], array $body = []): array

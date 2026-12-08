@@ -31,7 +31,9 @@ final class SalesInquiryRepository
         string $status = 'active',
         int $page = 1,
         int $perPage = 50,
-        string $contactId = ''
+        string $contactId = '',
+        string $dateFrom = '',
+        string $dateTo = ''
     ): array {
         $page = max(1, $page);
         $perPage = min(200, max(1, $perPage));
@@ -47,6 +49,13 @@ final class SalesInquiryRepository
         if ($contactId !== '') {
             $where[] = 'iq.lcustomerid = :contact_id';
             $params['contact_id'] = $contactId;
+        }
+
+        // Mirrors the list's "Created At" date: confirmation date when confirmed, otherwise the sales date.
+        if ($dateFrom !== '' && $dateTo !== '') {
+            $where[] = 'COALESCE((SELECT DATE(date_sic.confirmed_at) FROM sales_inquiry_confirmations date_sic WHERE date_sic.main_id = iq.lmain_id AND date_sic.inquiry_refno = iq.lrefno LIMIT 1), iq.ldate) BETWEEN :date_from AND :date_to';
+            $params['date_from'] = $dateFrom;
+            $params['date_to'] = $dateTo;
         }
 
         $normalizedStatus = strtolower(trim($status));
