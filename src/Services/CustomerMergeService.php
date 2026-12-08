@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Database;
+use App\Repositories\CustomerDatabaseRepository;
 use App\Support\Exceptions\HttpException;
 use PDO;
 use Throwable;
@@ -59,6 +60,7 @@ final class CustomerMergeService
         'call_report_threads' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report threads'],
         'call_report_contact_read_states' => ['column' => 'contact_id', 'mode' => 'merge_read_state', 'label' => 'Call report read states'],
         'call_report_deletion_audits' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report deletion audits'],
+        'call_report_message_edit_history' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Call report edit history'],
         'customer_requests' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Customer requests'],
         'daily_call_claims' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Daily call claims'],
         'incident_reports' => ['column' => 'contact_id', 'mode' => 'session', 'label' => 'Incident reports'],
@@ -69,6 +71,7 @@ final class CustomerMergeService
         'tblpatient_duplicate_request' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Legacy duplicate requests'],
         'tblinventory_logs' => ['column' => 'lcustomer_id', 'mode' => 'session', 'label' => 'Inventory movement history'],
         'daily_call_do_not_contact_flags' => ['column' => 'contact_id', 'mode' => 'merge_dnc_flag', 'label' => 'Daily call do-not-contact flags'],
+        'tblpatient_stars' => ['column' => 'lsessionid', 'mode' => 'merge_star', 'label' => 'Customer star'],
         'tblvip_document_discount' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'VIP document discounts'],
         'tlbCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
         // Some installations corrected the legacy table-name typo.
@@ -94,6 +97,7 @@ final class CustomerMergeService
         'customer_merge_transfer_log',
         'customer_merge_redirects',
         'tblduplicates_notification_batch',
+        'customer_duplicate_dismissals',
     ];
 
     private const KNOWN_WORKFLOW_TABLES = [
@@ -129,14 +133,268 @@ final class CustomerMergeService
 
     /** @var array<string, array{column: string, label: string}> */
     private const CUSTOMER_FIELDS = [
+        'tin' => ['column' => 'ltin', 'label' => 'TIN'],
         'vat_type' => ['column' => 'lvat_type', 'label' => 'VAT type'],
         'terms' => ['column' => 'lterms', 'label' => 'credit terms'],
         'price_group' => ['column' => 'lprice_group', 'label' => 'pricing group'],
         'sales_person' => ['column' => 'lsales_person', 'label' => 'sales assignment'],
     ];
 
+    /** Customer details copied from the duplicate when the survivor has none. */
+    private const FILL_BLANK_TEXT_COLUMNS = [
+        'ltitle', 'lfname', 'lmname', 'llname', 'lphone', 'lmobile', 'lfax', 'lemail', 'lfb',
+        'laddress', 'lcity', 'lprovince', 'lcountry', 'lzipcode', 'ldelivery_address',
+        'lcompanyadd', 'lcompanycity', 'lcompanyprov', 'lbilling_city', 'lbilling_country', 'lbilling_postal_code',
+        'ltin', 'lvat_type', 'lterms', 'lprice_group', 'lsales_person', 'ldiscount_code', 'ltransaction_type',
+        'lbusiness_line', 'larea', 'lrefer_by', 'lposition', 'lpreferred_brand', 'lremarks', 'lnotes',
+    ];
+
+    /** Customer dates where the merged customer keeps the earliest value. */
+    private const EARLIEST_DATE_COLUMNS = ['lsince', 'ldealer_since'];
+
     public function __construct(private readonly Database $db)
     {
+    }
+
+    /**
+     * Likely duplicate pairs for the Duplicate Customers page, without the
+     * pairs a user already marked as different customers.
+     */
+    public function duplicatePairs(int $mainId): array
+    {
+        $pairs = (new CustomerDatabaseRepository($this->db))->findDuplicateCustomerPairs($mainId);
+        if (!$this->tableExists('customer_duplicate_dismissals')) {
+            return $pairs;
+        }
+        $stmt = $this->db->pdo()->prepare('SELECT session_a, session_b FROM customer_duplicate_dismissals WHERE main_id = :main_id');
+        $stmt->execute(['main_id' => $mainId]);
+        $dismissed = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $dismissed[$row['session_a'] . "\n" . $row['session_b']] = true;
+        }
+        return array_values(array_filter($pairs, static function (array $pair) use ($dismissed): bool {
+            $ids = $pair['session_ids'];
+            sort($ids, SORT_STRING);
+            return !isset($dismissed[$ids[0] . "\n" . $ids[1]]);
+        }));
+    }
+
+    public function dismissPair(int $mainId, string $sessionA, string $sessionB, int $userId): void
+    {
+        $ids = [trim($sessionA), trim($sessionB)];
+        if ($ids[0] === '' || $ids[1] === '' || $ids[0] === $ids[1]) {
+            throw new HttpException(422, 'Two different customers are required.');
+        }
+        if (!$this->tableExists('customer_duplicate_dismissals')) {
+            throw new HttpException(409, 'Run the latest database migrations first.');
+        }
+        sort($ids, SORT_STRING);
+        $stmt = $this->db->pdo()->prepare(
+            'INSERT IGNORE INTO customer_duplicate_dismissals (main_id, session_a, session_b, dismissed_by)
+             VALUES (:main_id, :session_a, :session_b, :user_id)'
+        );
+        $stmt->execute(['main_id' => $mainId, 'session_a' => $ids[0], 'session_b' => $ids[1], 'user_id' => $userId]);
+    }
+
+    /** Field keys a merge request may carry a decision for. */
+    public static function decisionFields(): array
+    {
+        return array_keys(self::CUSTOMER_FIELDS);
+    }
+
+    /**
+     * Possible duplicates joined into groups of 2 or more customers, with
+     * enough detail to decide which one to keep.
+     */
+    public function duplicateGroups(int $mainId): array
+    {
+        $parent = [];
+        $find = static function (string $id) use (&$parent, &$find): string {
+            $parent[$id] ??= $id;
+            return $parent[$id] === $id ? $id : ($parent[$id] = $find($parent[$id]));
+        };
+        $reasons = [];
+        foreach ($this->duplicatePairs($mainId) as $pair) {
+            [$a, $b] = array_map('strval', $pair['session_ids']);
+            $parent[$find($a)] = $find($b);
+            $reasons[] = [$a, $pair['matched_fields']];
+        }
+        $members = [];
+        foreach (array_keys($parent) as $id) {
+            $members[$find((string) $id)][] = (string) $id;
+        }
+        $fields = [];
+        foreach ($reasons as [$id, $matched]) {
+            foreach ($matched as $field) {
+                $fields[$find($id)][$field] = true;
+            }
+        }
+
+        $details = $this->customerDetails($mainId, array_keys($parent));
+        $groups = [];
+        foreach ($members as $root => $ids) {
+            $group = $this->buildGroup($ids, $details);
+            if ($group !== null) {
+                $group['matched_fields'] = array_keys($fields[$root] ?? []);
+                $groups[] = $group;
+            }
+        }
+        // Exact-name groups first, then by how many matches support them.
+        usort($groups, static function (array $a, array $b): int {
+            $score = static fn (array $group): int => (in_array('company_exact', $group['matched_fields'], true) ? 10 : 0)
+                + count($group['matched_fields']);
+            return [$score($b), $a['customers'][0]['company']] <=> [$score($a), $b['customers'][0]['company']];
+        });
+        return $groups;
+    }
+
+    /** Details for a group the user put together by hand. */
+    public function describeGroup(int $mainId, array $sessionIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(static fn ($id): string => trim((string) $id), $sessionIds))));
+        if (count($ids) < 2) {
+            throw new HttpException(422, 'Pick at least two different customers.');
+        }
+        $group = $this->buildGroup($ids, $this->customerDetails($mainId, $ids));
+        if ($group === null || count($group['customers']) !== count($ids)) {
+            throw new HttpException(404, 'One of these customers no longer exists. Click Refresh.');
+        }
+        $group['matched_fields'] = [];
+        return $group;
+    }
+
+    /** Marks every customer in a group as a different business from the others. */
+    public function dismissGroup(int $mainId, array $sessionIds, int $userId): void
+    {
+        $ids = array_values(array_unique(array_map(static fn ($id): string => trim((string) $id), $sessionIds)));
+        if (count($ids) < 2) {
+            throw new HttpException(422, 'Two different customers are required.');
+        }
+        for ($i = 0; $i < count($ids); $i++) {
+            for ($j = $i + 1; $j < count($ids); $j++) {
+                $this->dismissPair($mainId, $ids[$i], $ids[$j], $userId);
+            }
+        }
+    }
+
+    /**
+     * Merges each customer in $mergeIds into $keepId, one at a time, using the
+     * same checked merge as a single pair. Differing settings keep the kept
+     * customer's value; blanks are filled from the merged customer.
+     *
+     * @return array{keep_session_id: string, merged: array<int, string>, failed: array<int, array{session_id: string, message: string}>}
+     */
+    public function mergeGroup(int $mainId, string $keepId, array $mergeIds, string $reason, int $userId): array
+    {
+        $keepId = trim($keepId);
+        $mergeIds = array_values(array_unique(array_filter(
+            array_map(static fn ($id): string => trim((string) $id), $mergeIds),
+            static fn (string $id): bool => $id !== '' && $id !== $keepId,
+        )));
+        if ($keepId === '' || $mergeIds === []) {
+            throw new HttpException(422, 'Pick the customer to keep and at least one customer to merge into it.');
+        }
+        $reason = trim($reason) !== '' ? trim($reason) : 'Same customer saved more than once';
+
+        $merged = [];
+        $failed = [];
+        foreach ($mergeIds as $duplicateId) {
+            try {
+                [$survivor, $duplicate] = $this->loadPair($mainId, $keepId, $duplicateId, false);
+                $decisions = array_fill_keys(array_keys($this->findConflicts($survivor, $duplicate)), 'survivor');
+                ksort($decisions);
+                $finalName = trim((string) $survivor['lcompany']);
+                $key = 'group-' . bin2hex(random_bytes(12));
+                $preview = $this->preview($mainId, $keepId, $duplicateId, $finalName, $reason, $userId, $key, $decisions);
+                if (!$preview['executable']) {
+                    throw new HttpException(409, implode(' ', $preview['blocking_warnings']));
+                }
+                $this->execute($mainId, $keepId, $duplicateId, $finalName, $reason, 'MERGE CUSTOMER RECORDS', $key, $userId, $decisions);
+                $merged[] = $duplicateId;
+            } catch (HttpException $e) {
+                $failed[] = ['session_id' => $duplicateId, 'message' => $e->getMessage()];
+            }
+        }
+        return ['keep_session_id' => $keepId, 'merged' => $merged, 'failed' => $failed];
+    }
+
+    /** @param array<int, string> $ids @param array<string, array<string, mixed>> $details */
+    private function buildGroup(array $ids, array $details): ?array
+    {
+        $customers = array_values(array_filter(array_map(static fn (string $id) => $details[$id] ?? null, $ids)));
+        if (count($customers) < 2) {
+            return null;
+        }
+        // Suggested customer to keep: the one with the most sales history, then the oldest record.
+        usort($customers, static fn (array $a, array $b): int => [$b['sales_count'], $a['lid']] <=> [$a['sales_count'], $b['lid']]);
+        foreach ($customers as &$customer) {
+            unset($customer['lid']);
+        }
+        unset($customer);
+        return [
+            'session_ids' => array_map(static fn (array $c): string => $c['session_id'], $customers),
+            'suggested_keep' => $customers[0]['session_id'],
+            'customers' => $customers,
+        ];
+    }
+
+    /** @param array<int, string> $ids @return array<string, array<string, mixed>> */
+    private function customerDetails(int $mainId, array $ids): array
+    {
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return [];
+        }
+        $pdo = $this->db->pdo();
+        $details = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_map([$pdo, 'quote'], $chunk));
+            $rows = $pdo->query(
+                "SELECT p.lid, p.lsessionid, TRIM(COALESCE(p.lcompany, '')) AS company,
+                        COALESCE(NULLIF(TRIM(CONCAT(COALESCE(p.lfname, ''), ' ', COALESCE(p.llname, ''))), ''), (
+                            SELECT TRIM(CONCAT(COALESCE(cp.lfname, ''), ' ', COALESCE(cp.llname, '')))
+                            FROM tblcontact_person cp WHERE cp.lrefno = p.lsessionid ORDER BY cp.lid LIMIT 1
+                        ), '') AS contact_person,
+                        COALESCE(p.lphone, '') AS phone, COALESCE(p.lmobile, '') AS mobile,
+                        TRIM(CONCAT_WS(', ', NULLIF(TRIM(p.laddress), ''), NULLIF(TRIM(p.lcity), ''), NULLIF(TRIM(p.lprovince), ''))) AS address,
+                        COALESCE(p.ltin, '') AS tin, COALESCE(p.lprice_group, '') AS price_group,
+                        TRIM(CONCAT(COALESCE(acc.lfname, ''), ' ', COALESCE(acc.llname, ''))) AS sales_person,
+                        COALESCE(p.ldatereg, '') AS registered
+                 FROM tblpatient p
+                 LEFT JOIN tblaccount acc ON acc.lid = p.lsales_person
+                 WHERE p.lmain_id = " . (int) $mainId . " AND COALESCE(p.ldeleted, 0) = 0 AND p.lsessionid IN ($in)"
+            )->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                $id = (string) $row['lsessionid'];
+                $details[$id] = [
+                    'session_id' => $id,
+                    'lid' => (int) $row['lid'],
+                    'company' => (string) $row['company'],
+                    'contact_person' => preg_replace('/\s+/', ' ', (string) $row['contact_person']) ?? '',
+                    'phone' => trim(implode(' · ', array_filter([trim((string) $row['mobile']), trim((string) $row['phone'])]))),
+                    'address' => (string) $row['address'],
+                    'tin' => trim((string) $row['tin']),
+                    'price_group' => trim((string) $row['price_group']),
+                    'sales_person' => preg_replace('/\s+/', ' ', (string) $row['sales_person']) ?? '',
+                    'registered' => str_replace('/', '-', substr((string) $row['registered'], 0, 10)),
+                    'sales_count' => 0,
+                ];
+            }
+            // Sales history: delivery receipts and invoices.
+            foreach (['tbldelivery_receipt', 'tblinvoice_list'] as $table) {
+                if (!$this->tableExists($table)) {
+                    continue;
+                }
+                $counts = $pdo->query("SELECT lcustomerid, COUNT(*) FROM {$table} WHERE lmain_id = " . (int) $mainId . " AND lcustomerid IN ($in) GROUP BY lcustomerid")
+                    ->fetchAll(PDO::FETCH_KEY_PAIR);
+                foreach ($counts as $id => $count) {
+                    if (isset($details[(string) $id])) {
+                        $details[(string) $id]['sales_count'] += (int) $count;
+                    }
+                }
+            }
+        }
+        return $details;
     }
 
     /** @param array<string, string> $fieldDecisions */
@@ -265,9 +523,10 @@ final class CustomerMergeService
                     'rows_updated' => $updated,
                 ];
             }
+            $this->fillBlankSurvivorDetails($mainId, $survivorId, $duplicateId);
             $this->applyFieldDecisions($mainId, $survivorId, $customers[0], $customers[1], $fieldDecisions);
             $this->updateSurvivor($mainId, $survivorId, trim($finalName), $duplicateId);
-            $this->retireDuplicate($mainId, $duplicateId, $survivorId, $userId, trim($reason));
+            $this->retireDuplicate($mainId, $duplicateId, trim($finalName), $userId, trim($reason));
             $this->createRedirect($mainId, $duplicateId, $survivorId, $mergeId, $userId);
             $duplicateRequestsMerged = $this->syncPendingDuplicateRequests($mainId, $survivorId, $duplicateId, (int) $customers[0]['lid'], (int) $customers[1]['lid'], $mergeId, $userId, $duplicateRequestId);
             $this->assertReconciled($mainId, $duplicateId, $inventory['entries'], (int) $customers[1]['lid']);
@@ -354,14 +613,14 @@ final class CustomerMergeService
     private function findConflicts(array $survivor, array $duplicate): array
     {
         $conflicts = [];
-        $leftTin = trim((string) ($survivor['ltin'] ?? ''));
-        $rightTin = trim((string) ($duplicate['ltin'] ?? ''));
-        if ($leftTin !== '' && $rightTin !== '' && strcasecmp($leftTin, $rightTin) !== 0) {
-            $conflicts['tin'] = 'Different TIN values';
-        }
         foreach (self::CUSTOMER_FIELDS as $key => $field) {
             $left = trim((string) ($survivor[$field['column']] ?? ''));
             $right = trim((string) ($duplicate[$field['column']] ?? ''));
+            if ($key === 'tin') {
+                // "123-456-789" and "123456789" are the same TIN.
+                $left = preg_replace('/[\s-]+/', '', $left) ?? $left;
+                $right = preg_replace('/[\s-]+/', '', $right) ?? $right;
+            }
             if ($left !== '' && $right !== '' && strcasecmp($left, $right) !== 0) {
                 $conflicts[$key] = $field['label'];
             }
@@ -374,10 +633,6 @@ final class CustomerMergeService
     {
         $warnings = $inventoryBlocking;
         foreach ($conflicts as $field => $label) {
-            if ($field === 'tin') {
-                $warnings[] = $label . ' require an explicit resolution before merging.';
-                continue;
-            }
             if (!in_array($fieldDecisions[$field] ?? '', ['survivor', 'duplicate'], true)) {
                 $warnings[] = "Select the {$label} source before merging.";
             }
@@ -467,7 +722,7 @@ final class CustomerMergeService
             && (string) $request['duplicate_session_id'] === $duplicateId
             && (string) $request['final_company_name'] === trim($finalName)
             && (string) $request['merge_reason'] === trim($reason)
-            && $this->decodeJsonObject((string) ($request['field_decisions'] ?? '{}'), []) === $fieldDecisions;
+            && $this->sortedDecisions($this->decodeJsonObject((string) ($request['field_decisions'] ?? '{}'), [])) === $this->sortedDecisions($fieldDecisions);
         if (!$same) {
             throw new HttpException(409, 'The execute request does not match the saved preview. Create a fresh preview.');
         }
@@ -552,6 +807,30 @@ final class CustomerMergeService
             $delete->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
             return 1;
         }
+        if ($mode === 'merge_star') {
+            // One star row per customer: keep the star if either customer had it.
+            $pdo = $this->db->pdo();
+            $source = $pdo->prepare('SELECT lis_starred FROM tblpatient_stars WHERE lmain_id = :main_id AND lsessionid = :source FOR UPDATE');
+            $source->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            $sourceStarred = $source->fetchColumn();
+            if ($sourceStarred === false) {
+                return 0;
+            }
+            $keep = $pdo->prepare(
+                'INSERT INTO tblpatient_stars (lmain_id, lsessionid, lis_starred, lupdated_by)
+                 VALUES (:main_id, :target, :starred, 0)
+                 ON DUPLICATE KEY UPDATE lis_starred = GREATEST(lis_starred, :starred_again)'
+            );
+            $keep->execute([
+                'main_id' => $mainId,
+                'target' => (string) $survivor['lsessionid'],
+                'starred' => (int) $sourceStarred,
+                'starred_again' => (int) $sourceStarred,
+            ]);
+            $delete = $pdo->prepare('DELETE FROM tblpatient_stars WHERE lmain_id = :main_id AND lsessionid = :source');
+            $delete->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
+            return $delete->rowCount();
+        }
         if ($mode === 'merge_read_state') {
             $pdo = $this->db->pdo();
             $lock = $pdo->prepare('SELECT user_id FROM call_report_contact_read_states WHERE main_id = :main_id AND contact_id IN (:source, :target) FOR UPDATE');
@@ -626,6 +905,36 @@ final class CustomerMergeService
         }
         $stmt = $this->db->pdo()->prepare('UPDATE tblpatient SET ' . implode(', ', $sets) . ' WHERE lmain_id = :main_id AND lsessionid = :survivor_id');
         $stmt->execute($params);
+    }
+
+    /**
+     * Copies details the surviving customer is missing (phone, email, TIN,
+     * address, ...) from the duplicate, so no customer information is lost.
+     * Dates keep the earliest value. Existing survivor values never change.
+     */
+    private function fillBlankSurvivorDetails(int $mainId, string $survivorId, string $duplicateId): void
+    {
+        $sets = [];
+        foreach (self::FILL_BLANK_TEXT_COLUMNS as $column) {
+            if ($this->columnExists('tblpatient', $column)) {
+                $sets[] = "s.`{$column}` = CASE WHEN TRIM(COALESCE(s.`{$column}`, '')) = '' THEN d.`{$column}` ELSE s.`{$column}` END";
+            }
+        }
+        foreach (self::EARLIEST_DATE_COLUMNS as $column) {
+            if ($this->columnExists('tblpatient', $column)) {
+                $sets[] = "s.`{$column}` = CASE WHEN d.`{$column}` IS NOT NULL AND d.`{$column}` > '1000-01-01'"
+                    . " AND (s.`{$column}` IS NULL OR s.`{$column}` < '1000-01-01' OR d.`{$column}` < s.`{$column}`) THEN d.`{$column}` ELSE s.`{$column}` END";
+            }
+        }
+        if ($sets === []) {
+            return;
+        }
+        $stmt = $this->db->pdo()->prepare(
+            'UPDATE tblpatient s INNER JOIN tblpatient d ON d.lmain_id = s.lmain_id AND d.lsessionid = :duplicate_id
+             SET ' . implode(', ', $sets) . '
+             WHERE s.lmain_id = :main_id AND s.lsessionid = :survivor_id'
+        );
+        $stmt->execute(['duplicate_id' => $duplicateId, 'main_id' => $mainId, 'survivor_id' => $survivorId]);
     }
 
     /** @param array<string, mixed> $survivor @param array<string, mixed> $duplicate */
@@ -780,13 +1089,18 @@ final class CustomerMergeService
 
     private function updateSurvivor(int $mainId, string $id, string $name, string $duplicateId): void
     {
+        $current = $this->db->pdo()->prepare('SELECT lcompany FROM tblpatient WHERE lmain_id = :main_id AND lsessionid = :id LIMIT 1');
+        $current->execute(['main_id' => $mainId, 'id' => $id]);
+        // Keeping the survivor's own name is always allowed, even when a third
+        // copy of the same customer still uses it (merge those one at a time).
+        $renaming = strcasecmp(trim((string) $current->fetchColumn()), trim($name)) !== 0;
         $check = $this->db->pdo()->prepare(
             'SELECT 1 FROM tblpatient WHERE lmain_id = :main_id AND COALESCE(ldeleted, 0) = 0
              AND lsessionid NOT IN (:survivor, :duplicate)
              AND LOWER(TRIM(COALESCE(lcompany, ""))) = LOWER(TRIM(:name)) LIMIT 1'
         );
         $check->execute(['main_id' => $mainId, 'survivor' => $id, 'duplicate' => $duplicateId, 'name' => $name]);
-        if ($check->fetchColumn()) {
+        if ($renaming && $check->fetchColumn()) {
             throw new HttpException(409, 'The final company name is already used by another live customer.');
         }
         $stmt = $this->db->pdo()->prepare('UPDATE tblpatient SET lcompany = :name WHERE lmain_id = :main_id AND lsessionid = :id AND COALESCE(ldeleted, 0) = 0');
@@ -798,14 +1112,14 @@ final class CustomerMergeService
         }
     }
 
-    private function retireDuplicate(int $mainId, string $id, string $survivor, int $userId, string $reason): void
+    private function retireDuplicate(int $mainId, string $id, string $survivorName, int $userId, string $reason): void
     {
         $stmt = $this->db->pdo()->prepare(
             'UPDATE tblpatient SET ldeleted = 1, ldeleted_at = NOW(), ldeleted_by = :deleted_by,
              ldelete_reason = :reason, lstatus = 0
              WHERE lmain_id = :main_id AND lsessionid = :id AND COALESCE(ldeleted, 0) = 0'
         );
-        $stmt->execute(['deleted_by' => $userId, 'reason' => 'Merged into ' . $survivor . ': ' . $reason, 'main_id' => $mainId, 'id' => $id]);
+        $stmt->execute(['deleted_by' => $userId, 'reason' => 'Merged into ' . $survivorName . ': ' . $reason, 'main_id' => $mainId, 'id' => $id]);
         if ($stmt->rowCount() !== 1) {
             throw new HttpException(409, 'The duplicate customer could not be retired.');
         }
@@ -813,7 +1127,16 @@ final class CustomerMergeService
 
     private function createRedirect(int $mainId, string $duplicateId, string $survivorId, int $mergeId, int $userId): void
     {
-        $stmt = $this->db->pdo()->prepare('INSERT INTO customer_merge_redirects (main_id, old_customer_session_id, surviving_customer_session_id, merge_id, merged_by) VALUES (:main_id, :old_id, :new_id, :merge_id, :user_id)');
+        $pdo = $this->db->pdo();
+        // The survivor stays live, so a redirect left from an earlier merge must not send its links elsewhere.
+        $pdo->prepare('DELETE FROM customer_merge_redirects WHERE main_id = :main_id AND old_customer_session_id = :survivor')
+            ->execute(['main_id' => $mainId, 'survivor' => $survivorId]);
+        $stmt = $pdo->prepare(
+            'INSERT INTO customer_merge_redirects (main_id, old_customer_session_id, surviving_customer_session_id, merge_id, merged_by)
+             VALUES (:main_id, :old_id, :new_id, :merge_id, :user_id)
+             ON DUPLICATE KEY UPDATE surviving_customer_session_id = VALUES(surviving_customer_session_id),
+                 merge_id = VALUES(merge_id), merged_by = VALUES(merged_by), merged_at = CURRENT_TIMESTAMP'
+        );
         $stmt->execute(['main_id' => $mainId, 'old_id' => $duplicateId, 'new_id' => $survivorId, 'merge_id' => $mergeId, 'user_id' => $userId]);
     }
 
@@ -880,13 +1203,9 @@ final class CustomerMergeService
                 $blocking[] = "Unclassified customer reference {$candidate['table']}.{$candidate['column']} has {$candidate['rows_found']} source row(s){$scopeWarning}; merge coverage is incomplete.";
             }
         }
-        if ($this->tableExists('customer_merge_redirects')) {
-            $stmt = $this->db->pdo()->prepare('SELECT 1 FROM customer_merge_redirects WHERE main_id = :main_id AND old_customer_session_id IN (:survivor, :duplicate) LIMIT 1');
-            $stmt->execute(['main_id' => $mainId, 'survivor' => $survivorId, 'duplicate' => $duplicateId]);
-            if ($stmt->fetchColumn()) {
-                $blocking[] = 'One of the customers has already been merged.';
-            }
-        }
+        // Both customers are live (loadPair). A redirect left on a live customer
+        // is stale (the customer came back after an earlier merge); execute()
+        // replaces it, so it does not block the merge.
         return ['entries' => $entries, 'blocking' => array_values(array_unique($blocking)), 'counts' => array_column($entries, 'rows_found', 'table'), 'financial_totals' => $this->financialTotals($mainId, $survivorId, $duplicateId)];
     }
 
@@ -1144,6 +1463,13 @@ final class CustomerMergeService
     }
 
     /** @param mixed $fallback */
+    /** MySQL JSON columns reorder object keys, so compare decisions by key. */
+    private function sortedDecisions(array $decisions): array
+    {
+        ksort($decisions);
+        return $decisions;
+    }
+
     private function decodeJsonObject(string $value, mixed $fallback): array
     {
         $decoded = json_decode($value, true);

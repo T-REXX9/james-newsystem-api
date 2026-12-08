@@ -747,9 +747,9 @@ SQL;
         merge_request.survivor_session_id AS contact_id,
         CONCAT(
             'Customer merge completed. Merged customer: ',
-            COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(merge_request.before_snapshot, '$[1].lcompany')), ''), merge_request.duplicate_session_id),
-            ' (', merge_request.duplicate_session_id, '). Surviving customer: ',
-            merge_request.final_company_name, ' (', merge_request.survivor_session_id, '). Reason: ',
+            COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(merge_request.before_snapshot, '$[1].lcompany')), ''), 'Unnamed customer'),
+            '. Surviving customer: ',
+            merge_request.final_company_name, '. Reason: ',
             merge_request.merge_reason
         ) AS body,
         merge_request.completed_at AS created_at,

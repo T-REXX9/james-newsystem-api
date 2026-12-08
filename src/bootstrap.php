@@ -1510,6 +1510,12 @@ function app_router(): Router
     $router->post('/api/v1/duplicate-requests/{id}/approve', $requireMasterUser([$customerDuplicateRequestController, 'approve']));
     $router->post('/api/v1/duplicate-requests/{id}/reject', $requireMasterUser([$customerDuplicateRequestController, 'reject']));
     $router->post('/api/v1/duplicate-requests/{id}/snooze', $requireMasterUser([$customerDuplicateRequestController, 'snooze']));
+    $router->get('/api/v1/customer-merges/pairs', $requireMasterUser([$customerMergeController, 'pairs']));
+    $router->post('/api/v1/customer-merges/pairs/dismiss', $requireMasterUser([$customerMergeController, 'dismissPair']));
+    $router->get('/api/v1/customer-merges/groups', $requireMasterUser([$customerMergeController, 'groups']));
+    $router->post('/api/v1/customer-merges/groups/describe', $requireMasterUser([$customerMergeController, 'describeGroup']));
+    $router->post('/api/v1/customer-merges/groups/dismiss', $requireMasterUser([$customerMergeController, 'dismissGroup']));
+    $router->post('/api/v1/customer-merges/groups/merge', $requireMasterUser([$customerMergeController, 'mergeGroup']));
     $router->post('/api/v1/customer-merges/preview', $requireMasterUser([$customerMergeController, 'preview']));
     $router->post('/api/v1/customer-merges/execute', $requireMasterUser([$customerMergeController, 'execute']));
 

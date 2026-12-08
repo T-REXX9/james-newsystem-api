@@ -55,7 +55,7 @@ foreach ([$workflowController, $dailyController, $reportController] as $redirect
         throw new RuntimeException('A customer-dependent API controller is missing merge redirect handling.');
     }
 }
-foreach (['explicitly', 'Final company name', 'MERGE CUSTOMER RECORDS', 'blocking_warnings', 'setError'] as $needle) {
+foreach (['Merge selected', 'Merge now', 'Leave separate', 'mergeDuplicateCustomerSet', 'setFailures'] as $needle) {
     if (!is_string($frontend) || !str_contains($frontend, $needle)) {
         throw new RuntimeException("Duplicate customer UI is missing {$needle}.");
     }

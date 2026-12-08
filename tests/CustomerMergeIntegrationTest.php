@@ -68,6 +68,13 @@ try {
             'price_group' => 'Retail',
         ]);
     }
+    // Details only the duplicate has, and a star only the duplicate has.
+    $pdo->prepare('UPDATE tblpatient SET lmobile = :mobile, ltin = :tin, lsince = \'2020-05-01\' WHERE lmain_id = :main_id AND lsessionid = :session_id')
+        ->execute(['mobile' => '09170001234', 'tin' => '999-888-777-000', 'main_id' => $mainId, 'session_id' => $duplicate]);
+    $pdo->prepare('UPDATE tblpatient SET lsince = \'2024-01-01\' WHERE lmain_id = :main_id AND lsessionid = :session_id')
+        ->execute(['main_id' => $mainId, 'session_id' => $survivor]);
+    $pdo->prepare('INSERT INTO tblpatient_stars (lmain_id, lsessionid, lis_starred, lupdated_by) VALUES (:main_id, :session_id, 1, 1)')
+        ->execute(['main_id' => $mainId, 'session_id' => $duplicate]);
     $createdAtTable = $pdo->prepare(
         'SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = \'tblpatient_created_at\''
@@ -186,6 +193,14 @@ try {
     $customer->execute(['main_id' => $mainId, 'session_id' => $survivor]);
     $survivorRow = $customer->fetch(PDO::FETCH_ASSOC);
     $assert(($survivorRow['lcompany'] ?? '') === "Merged {$stamp}", 'survivor keeps the selected final company name');
+    $details = $pdo->prepare('SELECT lmobile, ltin, lsince FROM tblpatient WHERE lmain_id = :main_id AND lsessionid = :session_id');
+    $details->execute(['main_id' => $mainId, 'session_id' => $survivor]);
+    $survivorDetails = $details->fetch(PDO::FETCH_ASSOC) ?: [];
+    $assert(($survivorDetails['lmobile'] ?? '') === '09170001234' && ($survivorDetails['ltin'] ?? '') === '999-888-777-000',
+        'details the survivor was missing are copied from the duplicate');
+    $assert(($survivorDetails['lsince'] ?? '') === '2020-05-01', 'customer-since keeps the earliest date');
+    $assert($count('tblpatient_stars', 'lsessionid', $duplicate) === 0 && $count('tblpatient_stars', 'lsessionid', $survivor) === 1,
+        'the duplicate star moves to the survivor');
     $customer->execute(['main_id' => $mainId, 'session_id' => $duplicate]);
     $duplicateRow = $customer->fetch(PDO::FETCH_ASSOC);
     $assert((int) ($duplicateRow['ldeleted'] ?? 0) === 1, 'duplicate is retired');
@@ -247,7 +262,24 @@ try {
 
     $retry = $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $idempotencyKey, 1);
     $assert((int) $retry['merge_id'] === $mergeId && $retry['status'] === 'completed', 'completed merge is idempotent');
+
+    // A merged customer that comes back to life can be merged again.
+    $pdo->prepare('UPDATE tblpatient SET ldeleted = 0, lstatus = 1 WHERE lmain_id = :main_id AND lsessionid = :session_id')
+        ->execute(['main_id' => $mainId, 'session_id' => $duplicate]);
+    $secondKey = $idempotencyKey . '-again';
+    $again = $service->preview($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 1, $secondKey);
+    $assert($again['executable'] === true, 'a revived merged customer is not blocked by its old redirect');
+    $secondMergeId = (int) $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $secondKey, 1)['merge_id'];
+    $redirect->execute(['main_id' => $mainId, 'old_id' => $duplicate]);
+    $assert($redirect->fetchColumn() === $survivor, 'the second merge keeps a single redirect to the survivor');
 } finally {
+    foreach (array_filter([$secondMergeId ?? null]) as $extraMergeId) {
+        $pdo->prepare('DELETE FROM tblaudit_trail WHERE lmain_id = :main_id AND lrefno = :refno')->execute(['main_id' => $mainId, 'refno' => 'merge:' . $extraMergeId]);
+        $pdo->prepare('DELETE FROM customer_merge_transfer_log WHERE merge_id = :merge_id')->execute(['merge_id' => $extraMergeId]);
+        $pdo->prepare('DELETE FROM customer_merge_redirects WHERE merge_id = :merge_id')->execute(['merge_id' => $extraMergeId]);
+        $pdo->prepare('DELETE FROM customer_merge_requests WHERE id = :merge_id')->execute(['merge_id' => $extraMergeId]);
+    }
+    $pdo->prepare('DELETE FROM customer_merge_requests WHERE main_id = :main_id AND idempotency_key = :key')->execute(['main_id' => $mainId, 'key' => $idempotencyKey . '-again']);
     if ($mergeId !== null) {
         $pdo->prepare('DELETE FROM tblaudit_trail WHERE lmain_id = :main_id AND lrefno = :refno')->execute(['main_id' => $mainId, 'refno' => 'merge:' . $mergeId]);
         $pdo->prepare('DELETE FROM customer_merge_transfer_log WHERE merge_id = :merge_id')->execute(['merge_id' => $mergeId]);
@@ -267,6 +299,7 @@ try {
     $pdo->prepare('DELETE FROM call_report_contact_read_states WHERE main_id = :main_id AND contact_id IN (:survivor, :duplicate) AND user_id = 1')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
     $pdo->prepare('DELETE FROM tblvip_document_discount WHERE lmain_id = :main_id AND ldocument_refno = :refno')->execute(['main_id' => $mainId, 'refno' => $vipDocumentRef]);
     $pdo->prepare('DELETE FROM daily_call_do_not_contact_flags WHERE main_id = :main_id AND contact_id IN (:survivor, :duplicate)')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
+    $pdo->prepare('DELETE FROM tblpatient_stars WHERE lmain_id = :main_id AND lsessionid IN (:survivor, :duplicate)')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
     $pdo->prepare('DELETE FROM tblpatient WHERE lmain_id = :main_id AND lsessionid IN (:survivor, :duplicate)')->execute(['main_id' => $mainId, 'survivor' => $survivor, 'duplicate' => $duplicate]);
 }
 

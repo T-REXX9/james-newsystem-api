@@ -1213,6 +1213,142 @@ SQL;
     }
 
     /**
+     * Customer pairs that are likely the same business: same or similar
+     * company name, same TIN, or same phone. Unlike the duplicate groups,
+     * pairs are not chained together, so each one can be reviewed and merged.
+     *
+     * @return array<int, array{session_ids: array{0: string, 1: string}, matched_fields: array<int, string>}>
+     */
+    public function findDuplicateCustomerPairs(int $mainId): array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            "SELECT p.lsessionid AS session_id, TRIM(COALESCE(p.lcompany, '')) AS company,
+                    COALESCE(p.ltin, '') AS tin, COALESCE(p.lphone, '') AS phone, COALESCE(p.lmobile, '') AS mobile
+             FROM tblpatient p
+             WHERE p.lmain_id = :main_id AND COALESCE(p.ldeleted, 0) = 0
+             ORDER BY p.lcompany ASC, p.lsessionid ASC"
+        );
+        $stmt->execute(['main_id' => $mainId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $pairs = [];
+        $add = static function (int $left, int $right, string $field) use (&$pairs): void {
+            if ($left === $right) {
+                return;
+            }
+            $key = min($left, $right) . ':' . max($left, $right);
+            $pairs[$key] ??= [min($left, $right), max($left, $right), []];
+            $pairs[$key][2][$field] = true;
+        };
+        $addBuckets = static function (array $buckets, string $field) use ($add): void {
+            foreach ($buckets as $members) {
+                // Very common values (shared office numbers, placeholder TINs) are not evidence.
+                if (count($members) < 2 || count($members) > 6) {
+                    continue;
+                }
+                for ($i = 0; $i < count($members); $i++) {
+                    for ($j = $i + 1; $j < count($members); $j++) {
+                        $add($members[$i], $members[$j], $field);
+                    }
+                }
+            }
+        };
+
+        $exact = [];
+        $cores = [];
+        $longCores = [];
+        $tins = [];
+        $phones = [];
+        foreach ($rows as $index => $row) {
+            $company = strtolower(trim((string) $row['company']));
+            if ($company !== '') {
+                $exact[$company][] = $index;
+                $core = $this->distinctiveCompanyCore($company);
+                if (strlen($core) >= 2) {
+                    $cores[$core][] = $index;
+                }
+                if (strlen($core) >= 8) {
+                    $longCores[$index] = $core;
+                }
+            }
+            $tin = preg_replace('/[^0-9a-z]+/', '', strtolower((string) $row['tin'])) ?? '';
+            if (strlen($tin) >= 9 && trim($tin, '0') !== '') {
+                $tins[$tin][] = $index;
+            }
+            $numbers = array_unique(array_merge(
+                PhoneNumberNormalizer::candidates((string) $row['phone']),
+                PhoneNumberNormalizer::candidates((string) $row['mobile'])
+            ));
+            foreach ($numbers as $number) {
+                if (strlen(preg_replace('/\D+/', '', (string) $number) ?? '') >= 7) {
+                    $phones[(string) $number][] = $index;
+                }
+            }
+        }
+        foreach ($exact as $members) {
+            for ($i = 0; $i < count($members); $i++) {
+                for ($j = $i + 1; $j < count($members); $j++) {
+                    $add($members[$i], $members[$j], 'company_exact');
+                }
+            }
+        }
+        foreach ($cores as $core => $members) {
+            // A short core such as "jm" shared by many shops is not evidence.
+            if (count($members) > (strlen((string) $core) < 5 ? 3 : 6)) {
+                continue;
+            }
+            for ($i = 0; $i < count($members); $i++) {
+                for ($j = $i + 1; $j < count($members); $j++) {
+                    $add($members[$i], $members[$j], 'company_similar');
+                }
+            }
+        }
+        // Longer names: one mostly contains the other, or they are 88% similar.
+        $long = array_keys($longCores);
+        for ($i = 0; $i < count($long); $i++) {
+            $left = $longCores[$long[$i]];
+            $leftLength = strlen($left);
+            for ($j = $i + 1; $j < count($long); $j++) {
+                $right = $longCores[$long[$j]];
+                if ($left === $right) {
+                    continue;
+                }
+                $rightLength = strlen($right);
+                $shorter = min($leftLength, $rightLength);
+                $similar = $shorter >= 6 && $shorter * 5 >= max($leftLength, $rightLength) * 3
+                    && (str_contains($left, $right) || str_contains($right, $left));
+                if (!$similar && abs($leftLength - $rightLength) * 4 <= max($leftLength, $rightLength)) {
+                    similar_text($left, $right, $percent);
+                    $similar = $percent >= 88.0;
+                }
+                if ($similar) {
+                    $add($long[$i], $long[$j], 'company_similar');
+                }
+            }
+        }
+        $addBuckets($tins, 'tin');
+        $addBuckets($phones, 'phone');
+
+        $result = [];
+        foreach ($pairs as [$left, $right, $fields]) {
+            if (isset($fields['company_exact'])) {
+                unset($fields['company_similar']);
+            }
+            $result[] = [
+                'session_ids' => [(string) $rows[$left]['session_id'], (string) $rows[$right]['session_id']],
+                'matched_fields' => array_keys($fields),
+            ];
+        }
+        // Strongest evidence first: exact name, then several matches, then the rest.
+        usort($result, static function (array $a, array $b): int {
+            $score = static fn (array $pair): int => (in_array('company_exact', $pair['matched_fields'], true) ? 10 : 0)
+                + count($pair['matched_fields']);
+            return $score($b) <=> $score($a);
+        });
+        return $result;
+    }
+
+    /**
      * Batch-fetch contact person names for multiple session IDs.
      * Reduces N+1 queries to 1 batch query.
      *
@@ -1332,6 +1468,34 @@ SQL;
         }
 
         return null;
+    }
+
+    /**
+     * Company name without generic trade words, e.g. "4S Motorcycle Parts and
+     * Accessories Shop" -> "4s". Used for the duplicate pairs list, where
+     * matching on the shared trade words would pair unrelated shops.
+     */
+    private function distinctiveCompanyCore(string $company): string
+    {
+        $generic = [
+            'motorcycle', 'motor', 'motors', 'moto', 'parts', 'part', 'accessories', 'accessory', 'spare', 'spares',
+            'auto', 'automotive', 'repair', 'repairs', 'supply', 'supplies', 'hardware', 'trading', 'enterprise',
+            'enterprises', 'ent', 'store', 'dealer', 'dealers', 'general', 'merchandise', 'marketing', 'industrial',
+            'engineering', 'works', 'garage', 'center', 'centre', 'shop', 'service', 'services', 'calibration',
+            'calib', 'diesel', 'injection', 'pump', 'pumps', 'and', 'the', 'of', 'co', 'company', 'inc', 'corp',
+            'corporation', 'ltd', 'opc', 'svc', 'ctr', 's', 'specialist', 'specialists', 'branch', 'motorshop',
+            'motoshop', 'autoparts', 'autoshop', 'autosupply', 'motorparts', 'genuine', 'products', 'truck', 'trucks',
+            'mechanics', 'incorporated', 'calibrate',
+            // Common misspellings and short forms of the words above.
+            'accesories', 'accesory', 'accessores', 'accesorries', 'acessories', 'accessorie', 'acc', 'accs',
+            'motorpart', 'autopart', 'mc', 'cycle', 'cycles', 'motorcycles', 'repairshop', 'carshop', 'machine',
+            'machineshop', 'machining', 'underchassis', 'cal',
+        ];
+        $tokens = preg_split('/[^a-z0-9]+/', strtolower(trim($company))) ?: [];
+        return implode('', array_filter(
+            $tokens,
+            static fn (string $token): bool => $token !== '' && !in_array($token, $generic, true),
+        ));
     }
 
     private function normalizeCompanyNameForDuplicateDetection(string $company): string

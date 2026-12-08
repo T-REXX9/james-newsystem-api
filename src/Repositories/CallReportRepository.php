@@ -352,8 +352,9 @@ final class CallReportRepository
             $before = is_array($decodedBefore) ? $decodedBefore : [];
             $survivorSnapshot = is_array($before[0] ?? null) ? $before[0] : [];
             $duplicateSnapshot = is_array($before[1] ?? null) ? $before[1] : [];
-            $previousSurvivorName = trim((string) ($survivorSnapshot['lcompany'] ?? '')) ?: $contactId;
-            $duplicateName = trim((string) ($duplicateSnapshot['lcompany'] ?? '')) ?: (string) $merge['duplicate_session_id'];
+            // Names only: internal customer IDs confuse users.
+            $previousSurvivorName = trim((string) ($survivorSnapshot['lcompany'] ?? '')) ?: 'Unnamed customer';
+            $duplicateName = trim((string) ($duplicateSnapshot['lcompany'] ?? '')) ?: 'Unnamed customer';
             $finalName = trim((string) ($merge['final_company_name'] ?? '')) ?: $previousSurvivorName;
             $survivorName = $previousSurvivorName === $finalName
                 ? $finalName
@@ -368,11 +369,9 @@ final class CallReportRepository
                 'sender_name' => (string) ($merge['approved_by_name'] ?? 'Master User'),
                 'sender_role' => 'master',
                 'body' => sprintf(
-                    "Customer merge completed.\nMerged customer: %s (%s)\nSurviving customer: %s (%s)\nReason: %s",
+                    "Customer merge completed.\nMerged customer: %s\nSurviving customer: %s\nReason: %s",
                     $duplicateName,
-                    (string) ($merge['duplicate_session_id'] ?? ''),
                     $survivorName,
-                    $contactId,
                     trim((string) ($merge['merge_reason'] ?? ''))
                 ),
                 'attachment_url' => null,

@@ -13,6 +13,50 @@ final class CustomerMergeController
     {
     }
 
+    public function pairs(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = $this->authContext($body);
+        return ['items' => $this->service->duplicatePairs($mainId)];
+    }
+
+    public function groups(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = $this->authContext($body);
+        return ['items' => $this->service->duplicateGroups($mainId)];
+    }
+
+    public function describeGroup(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = $this->authContext($body);
+        return $this->service->describeGroup($mainId, $this->sessionIds($body['session_ids'] ?? null));
+    }
+
+    public function dismissGroup(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $userId] = $this->authContext($body);
+        $this->service->dismissGroup($mainId, $this->sessionIds($body['session_ids'] ?? null), $userId);
+        return ['dismissed' => true];
+    }
+
+    public function mergeGroup(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $userId] = $this->authContext($body);
+        return $this->service->mergeGroup(
+            $mainId,
+            (string) ($body['keep_session_id'] ?? ''),
+            $this->sessionIds($body['merge_session_ids'] ?? null),
+            (string) ($body['merge_reason'] ?? ''),
+            $userId
+        );
+    }
+
+    public function dismissPair(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $userId] = $this->authContext($body);
+        $this->service->dismissPair($mainId, (string) ($body['session_a'] ?? ''), (string) ($body['session_b'] ?? ''), $userId);
+        return ['dismissed' => true];
+    }
+
     public function preview(array $params = [], array $query = [], array $body = []): array
     {
         [$mainId, $userId] = $this->authContext($body);
@@ -60,6 +104,15 @@ final class CustomerMergeController
         return [$mainId, $userId];
     }
 
+    /** @return array<int, string> */
+    private function sessionIds(mixed $value): array
+    {
+        if (!is_array($value)) {
+            throw new HttpException(422, 'A list of customers is required.');
+        }
+        return array_values(array_map(static fn ($id): string => (string) $id, array_filter($value, 'is_scalar')));
+    }
+
     /** @return array<string, string> */
     private function fieldDecisions(array $body): array
     {
@@ -73,7 +126,7 @@ final class CustomerMergeController
             if (!is_string($field) || !is_string($source)) {
                 throw new HttpException(422, 'field_decisions must contain string values.');
             }
-            if (!in_array($field, ['vat_type', 'terms', 'price_group', 'sales_person'], true)) {
+            if (!in_array($field, CustomerMergeService::decisionFields(), true)) {
                 throw new HttpException(422, 'An unsupported merge field was supplied.');
             }
             if (!in_array($source, ['survivor', 'duplicate'], true)) {
