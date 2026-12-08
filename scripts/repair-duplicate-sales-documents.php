@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
-$options = getopt('', ['apply', 'archive:', 'customer:', 'confirm-production']);
+$options = getopt('', ['apply', 'archive:', 'customer:', 'confirm-production', 'later-only']);
 $config = app_config();
 $apply = array_key_exists('apply', $options);
 if ($apply && strtolower($config->appEnv) !== 'local' && !isset($options['confirm-production'])) {
@@ -24,6 +24,7 @@ if ($apply) {
 }
 $result = (new App\Services\SalesDocumentDuplicateRepair($db))->run(
     $apply ? (string) $options['archive'] : null,
-    isset($options['customer']) ? (string) $options['customer'] : null
+    isset($options['customer']) ? (string) $options['customer'] : null,
+    array_key_exists('later-only', $options)
 );
 echo json_encode($result, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR), PHP_EOL;

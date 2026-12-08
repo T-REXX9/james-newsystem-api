@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
 use PDO;
 use RuntimeException;
@@ -206,6 +207,9 @@ SQL;
             ];
         }
 
+        // Hide superseded duplicate copies the same way the ledger does.
+        $invoiceGuard = AccountingReadGuard::document('invoice', 'inv');
+        $orderSlipGuard = AccountingReadGuard::document('order_slip', 'dr');
         $sql = <<<SQL
 SELECT source_docs.*
 FROM (
@@ -229,6 +233,7 @@ FROM (
     WHERE inv.lmain_id = :invoice_main_id
       AND COALESCE(inv.lcancel_invoice, 0) = 0
       AND LOWER(COALESCE(inv.lstatus, '')) <> 'cancelled'
+      AND {$invoiceGuard}
       {$invoiceSearchSql}
 
     UNION ALL
@@ -253,6 +258,7 @@ FROM (
     WHERE dr.lmain_id = :order_slip_main_id
       AND COALESCE(dr.lcancel, 0) = 0
       AND LOWER(COALESCE(dr.lstatus, '')) <> 'cancelled'
+      AND {$orderSlipGuard}
       {$orderSlipSearchSql}
 ) source_docs
 WHERE source_docs.id <> ''

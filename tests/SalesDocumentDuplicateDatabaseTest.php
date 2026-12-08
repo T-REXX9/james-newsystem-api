@@ -326,6 +326,36 @@ try {
     );
     $getDebits->execute([$reposted['invoice_refno']]);
     $assert(array_map('floatval', $getDebits->fetchAll(PDO::FETCH_COLUMN)) === [8100.0], 'ambiguous legacy duplicates leave the original net debit intact');
+    // Imported copies carrying their own stock-out are repaired together with that stock-out.
+    $insert('tblpatient', ['lmain_id' => 900001, 'lsessionid' => 'STOCK-CUSTOMER', 'lcompany' => 'Stock customer', 'ldeleted' => 0]);
+    $seedOrder('SO-STOCK', '');
+    $pdo->exec("UPDATE tbltransaction SET lcustomerid = 'STOCK-CUSTOMER' WHERE lrefno = 'SO-STOCK'");
+    $stockRef = (string) $repo->convertToDocument(900001, 0, 'SO-STOCK', 'orderslip')['document']['order_slip']['order_slip_refno'];
+    foreach (['STOCK-COPY', 'STOCK-EXTRA'] as $copy) {
+        foreach ([['tbldelivery_receipt', 'lrefno'], ['tbldelivery_receipt_items', 'lor_refno'], ['tblledger', 'lrefno'], ['tblinventory_logs', 'lrefno']] as [$table, $column]) {
+            $clone($table, $column, $stockRef, $copy);
+        }
+    }
+    $clone('tblinventory_logs', 'lrefno', $stockRef, 'STOCK-EXTRA');
+    $stockRepair = new SalesDocumentDuplicateRepair($db);
+    $stockPreview = $stockRepair->run(null, 'STOCK-CUSTOMER');
+    $assert($stockPreview['documents'] === 1 && $stockPreview['inventory_rows'] === 1, 'repair accepts a copy whose stock-out mirrors its own items');
+    $assert(in_array('stock movement does not mirror the document items', array_column($stockPreview['skipped'], 'reason'), true), 'repair preserves a copy with extra stock movement');
+    $pdo->exec("UPDATE tbltransaction SET ldr_refno = 'STOCK-COPY' WHERE lrefno = 'SO-STOCK'");
+    $laterOnly = $stockRepair->run(null, 'STOCK-CUSTOMER', true);
+    $assert($laterOnly['documents'] === 0 && in_array('sales order links to a later copy', array_column($laterOnly['skipped'], 'reason'), true), 'later-only mode keeps the earlier document when the order links to a later copy');
+    $pdo->prepare('UPDATE tbltransaction SET ldr_refno = ? WHERE lrefno = ?')->execute([$stockRef, 'SO-STOCK']);
+    $stockArchive = $archive . '.stock';
+    try {
+        $applied = $stockRepair->run($stockArchive, 'STOCK-CUSTOMER', true);
+        $count = static fn (string $sql, string $ref): int => (int) (function () use ($pdo, $sql, $ref) { $stmt = $pdo->prepare($sql); $stmt->execute([$ref]); return $stmt->fetchColumn(); })();
+        $assert($applied['documents'] === 1 && $count('SELECT lcancel FROM tbldelivery_receipt WHERE lrefno = ?', 'STOCK-COPY') === 1, 'later duplicate copy is cancelled');
+        $assert($count('SELECT COUNT(*) FROM tblinventory_logs WHERE lrefno = ?', 'STOCK-COPY') === 0 && $count('SELECT COUNT(*) FROM tblledger WHERE lrefno = ?', 'STOCK-COPY') === 0, 'duplicate stock-out and debit are removed');
+        $assert($count('SELECT COUNT(*) FROM tblinventory_logs WHERE lrefno = ?', $stockRef) === 1 && $count('SELECT COUNT(*) FROM tblledger WHERE lrefno = ?', $stockRef) === 1, 'kept document keeps its stock-out and debit');
+        $assert(count(json_decode(file_get_contents($stockArchive), true)['repairs'][0]['inventory']) === 1, 'archive includes the removed stock movement');
+    } finally {
+        if (is_file($stockArchive)) unlink($stockArchive);
+    }
     echo "Sales document duplicate regression: {$passed} checks passed.\n";
 } finally {
     if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();
