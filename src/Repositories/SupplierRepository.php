@@ -38,8 +38,7 @@ final class SupplierRepository
         ];
 
         if ($trimmedSearch !== '') {
-            $params['search'] = '%' . $trimmedSearch . '%';
-            $where[] = '(COALESCE(s.lname, "") LIKE :search OR COALESCE(s.lcode, "") LIKE :search)';
+            $where[] = '(COALESCE(s.lname, "") LIKE :search_name OR COALESCE(s.lcode, "") LIKE :search_code)';
         }
 
         $whereSql = implode(' AND ', $where);
@@ -53,7 +52,8 @@ SQL
         );
         $countStmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
         if ($trimmedSearch !== '') {
-            $countStmt->bindValue('search', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $countStmt->bindValue('search_name', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $countStmt->bindValue('search_code', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
         }
         $countStmt->execute();
         $total = (int) ($countStmt->fetchColumn() ?: 0);
@@ -77,7 +77,8 @@ SQL
         );
         $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
         if ($trimmedSearch !== '') {
-            $stmt->bindValue('search', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $stmt->bindValue('search_name', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
+            $stmt->bindValue('search_code', '%' . $trimmedSearch . '%', PDO::PARAM_STR);
         }
         $stmt->bindValue('limit', $perPage, PDO::PARAM_INT);
         $stmt->bindValue('offset', $offset, PDO::PARAM_INT);
