@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Config;
 use App\Support\Env;
+use App\Support\PostedSalesDocumentSql;
 use PDO;
 use RuntimeException;
 
@@ -74,7 +75,25 @@ final class CorporateDumpImportService
                 'CREATE DATABASE `' . str_replace('`', '``', $stagingDb) . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
             );
             $this->loadDumpIntoDatabase($dumpPath, $stagingDb);
+            $duplicates = $this->removeDuplicateSalesDocuments($admin, $stagingDb, $targetDb);
             $report = $this->mergeStagingIntoTarget($admin, $stagingDb, $targetDb, $overwriteProductPrices);
+            if ($duplicates['skipped'] !== []) {
+                $report['rows_not_inserted'] += $duplicates['rows'];
+                $report['tables_with_uninserted_rows'][] = sprintf(
+                    'duplicate sales documents already in this system (%d): %s',
+                    count($duplicates['skipped']),
+                    implode(', ', array_slice(array_column($duplicates['skipped'], 'number'), 0, 50))
+                );
+            }
+            if ($duplicates['review'] !== []) {
+                $report['details'][] = sprintf(
+                    'Review: %d dump sales documents repeat an existing sale but carry payments, returns, or freight charges, so they were imported: %s',
+                    count($duplicates['review']),
+                    implode(', ', array_slice(array_column($duplicates['review'], 'number'), 0, 50))
+                );
+            }
+            $report['duplicate_sales_documents_skipped'] = $duplicates['skipped'];
+            $report['duplicate_sales_documents_review'] = $duplicates['review'];
             $report['staging_database'] = $stagingDb;
             return $report;
         } finally {
@@ -493,6 +512,129 @@ final class CorporateDumpImportService
      *   details: list<string>
      * }
      */
+    /**
+     * Dump rows merge by `lid`, so a document the live system already has
+     * under another `lid` (same reference, or a second posted copy for the
+     * same Sales Order) would be added again with its own items, stock-out,
+     * and ledger debit. Remove those documents and their rows from staging so
+     * the live copy stays the only one. Copies carrying payments, returns, or
+     * freight charges are kept (and reported) so those records keep a target.
+     *
+     * @return array{skipped: list<array<string, mixed>>, review: list<array<string, mixed>>, rows: int}
+     */
+    private function removeDuplicateSalesDocuments(PDO $pdo, string $stagingDb, string $targetDb): array
+    {
+        $quote = static fn (string $identifier): string => '`' . str_replace('`', '``', $identifier) . '`';
+        $types = [
+            'order_slip' => ['tbldelivery_receipt', PostedSalesDocumentSql::deliveryReceiptIsPosted('__doc__'), ['lcancel'], 'tbldelivery_receipt_items', 'lor_refno'],
+            'invoice' => ['tblinvoice_list', PostedSalesDocumentSql::invoiceIsPosted('__doc__'), ['lcancel', 'lcancel_invoice', 'lstatus'], 'tblinvoice_itemrec', 'linvoice_refno'],
+        ];
+        $dependents = [
+            ['tblcollection_item_transactions', 'ltransaction_refno'],
+            ['tblcredit_return_item', 'ltransaction_item_id'],
+            ['tbldebit_memo', 'ltrans_refno'],
+        ];
+        $hasColumns = function (string $database, string $table, array $columns) use ($pdo): bool {
+            $names = array_column($this->listColumns($pdo, $database, $table), 'name');
+            return $names !== [] && array_diff($columns, $names) === [];
+        };
+
+        $skipped = [];
+        $review = [];
+        $rows = 0;
+        foreach ($types as $type => [$table, $postedSql, $statusColumns, $itemsTable, $itemsRef]) {
+            $required = array_merge(['lid', 'lrefno', 'lmain_id', 'lsales_refno', 'linvoice_no'], $statusColumns);
+            if (!$hasColumns($stagingDb, $table, $required) || !$hasColumns($targetDb, $table, $required)) {
+                continue;
+            }
+            $staging = $quote($stagingDb) . '.' . $quote($table);
+            $target = $quote($targetDb) . '.' . $quote($table);
+
+            // Only rows the merge would add: their `lid` is not in the live table.
+            $candidates = $pdo->query(sprintf(
+                'SELECT s.lid, s.lrefno, s.lmain_id, s.lsales_refno, s.linvoice_no, (%s) AS posted
+                   FROM %s s LEFT JOIN %s t ON t.lid = s.lid
+                  WHERE t.lid IS NULL AND COALESCE(s.lrefno, \'\') <> \'\'',
+                str_replace('__doc__', 's', $postedSql),
+                $staging,
+                $target
+            ))->fetchAll(PDO::FETCH_ASSOC);
+            if ($candidates === []) {
+                continue;
+            }
+
+            $sameReference = $pdo->prepare("SELECT 1 FROM {$target} WHERE lrefno = :refno LIMIT 1");
+            $sameSale = $pdo->prepare(sprintf(
+                'SELECT t.lrefno FROM %s t WHERE t.lsales_refno = :sales_refno AND t.lmain_id = :main_id AND %s LIMIT 1',
+                $target,
+                str_replace('__doc__', 't', $postedSql)
+            ));
+            $dependentChecks = [];
+            foreach ($dependents as [$dependentTable, $column]) {
+                if ($hasColumns($stagingDb, $dependentTable, [$column])) {
+                    $dependentChecks[] = $pdo->prepare(sprintf(
+                        'SELECT 1 FROM %s.%s WHERE %s = :refno LIMIT 1',
+                        $quote($stagingDb),
+                        $quote($dependentTable),
+                        $quote($column)
+                    ));
+                }
+            }
+
+            $remove = [];
+            foreach ($candidates as $document) {
+                $refno = (string) $document['lrefno'];
+                $sameReference->execute(['refno' => $refno]);
+                $existing = $sameReference->fetchColumn() !== false ? $refno : null;
+                $reason = 'same reference';
+                if ($existing === null && (int) $document['posted'] === 1 && trim((string) $document['lsales_refno']) !== '') {
+                    $sameSale->execute(['sales_refno' => $document['lsales_refno'], 'main_id' => $document['lmain_id']]);
+                    $existing = $sameSale->fetchColumn() ?: null;
+                    $reason = 'sales order already has a posted copy';
+                    if ($existing !== null) {
+                        foreach ($dependentChecks as $check) {
+                            $check->execute(['refno' => $refno]);
+                            if ($check->fetchColumn() !== false) {
+                                $review[] = ['type' => $type, 'number' => (string) $document['linvoice_no'], 'refno' => $refno, 'existing_refno' => $existing];
+                                continue 2;
+                            }
+                        }
+                    }
+                }
+                if ($existing === null) {
+                    continue;
+                }
+                $skipped[] = ['type' => $type, 'number' => (string) $document['linvoice_no'], 'refno' => $refno, 'existing_refno' => $existing, 'reason' => $reason];
+                $remove[(int) $document['lid']] = $refno;
+            }
+
+            // The document's own rows: items, stock-out, and ledger debit.
+            $refRows = [[$itemsTable, $itemsRef], ['tblinventory_logs', 'lrefno'], ['tblledger', 'lrefno']];
+            foreach (array_chunk($remove, 500, true) as $chunk) {
+                $marks = implode(', ', array_fill(0, count($chunk), '?'));
+                $stmt = $pdo->prepare("DELETE FROM {$staging} WHERE lid IN ({$marks})");
+                $stmt->execute(array_keys($chunk));
+                $rows += $stmt->rowCount();
+                foreach ($refRows as [$childTable, $column]) {
+                    if (!$hasColumns($stagingDb, $childTable, [$column])) {
+                        continue;
+                    }
+                    $stmt = $pdo->prepare(sprintf(
+                        'DELETE FROM %s.%s WHERE %s IN (%s)',
+                        $quote($stagingDb),
+                        $quote($childTable),
+                        $quote($column),
+                        $marks
+                    ));
+                    $stmt->execute(array_values($chunk));
+                    $rows += $stmt->rowCount();
+                }
+            }
+        }
+
+        return ['skipped' => $skipped, 'review' => $review, 'rows' => $rows];
+    }
+
     private function mergeStagingIntoTarget(
         PDO $pdo,
         string $sourceDb,
