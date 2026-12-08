@@ -102,6 +102,7 @@ require __DIR__ . '/Support/PurchaseReceivingPolicy.php';
 require __DIR__ . '/Support/PurchasedItemMatcher.php';
 require __DIR__ . '/Support/ReturnToSupplierStockPolicy.php';
 require __DIR__ . '/Support/AuditTrailWriter.php';
+require __DIR__ . '/Support/ActivityAuditSafetyNet.php';
 require __DIR__ . '/Support/RecordImageValidator.php';
 require __DIR__ . '/Support/ReceivingDateSql.php';
 require __DIR__ . '/Support/ReferenceDateSql.php';
@@ -470,6 +471,7 @@ function app_router(): Router
             if (!$authRepo->isSessionCurrent($claims)) {
                 throw new HttpException(401, 'Session expired. Please sign in again.');
             }
+            App\Support\ActivityAuditSafetyNet::setActor($claims);
             return $handler($params, $query, $body);
         };
     };
@@ -484,6 +486,7 @@ function app_router(): Router
             if (!$authRepo->isSessionCurrent($body['__auth_claims'])) {
                 throw new HttpException(401, 'Session expired. Please sign in again.');
             }
+            App\Support\ActivityAuditSafetyNet::setActor($body['__auth_claims']);
             return $handler($params, $query, $body);
         };
     };
@@ -871,6 +874,7 @@ function app_router(): Router
 
     $customerWorkflowController = new App\Controllers\CustomerWorkflowController($db, $authRepo, $mergeRedirects);
     $router = new Router();
+    $router->setAuditSafetyNet(new App\Support\ActivityAuditSafetyNet($db->pdo()));
     $router->get('/api/v1/health', [$healthController, 'index']);
     $router->get('/api/v1/recycle-bin', $requireBearerAuthWithClaims([$customerWorkflowController, 'recycleBin']));
     $router->post('/api/v1/recycle-bin/{type}/{itemId}/restore', $requireActionAuth([$customerWorkflowController, 'restoreRecycleBinItem'], 'Recycle Bin', 'edit'));

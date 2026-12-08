@@ -21,6 +21,7 @@ final class ActivityLogRepository
         string $module = '',
         string $dateFrom = '',
         string $dateTo = '',
+        string $pageName = '',
         int $page = 1,
         int $perPage = 100,
         bool $includeTotal = false
@@ -69,6 +70,12 @@ final class ActivityLogRepository
         if ($trimmedModule !== '' && strtolower($trimmedModule) !== 'all') {
             $params['module'] = $trimmedModule;
             $where[] = $this->pageModuleSql() . ' = :module';
+        }
+
+        $trimmedPageName = trim($pageName);
+        if ($trimmedPageName !== '' && strtolower($trimmedPageName) !== 'all') {
+            $params['page_name'] = $trimmedPageName;
+            $where[] = 'log.lpage = :page_name';
         }
 
         $dateFromNormalized = $this->normalizeDate($dateFrom);
@@ -376,6 +383,7 @@ SQL;
                     'user_id' => $trimmedUser,
                     'action' => $trimmedAction,
                     'module' => $trimmedModule,
+                    'page' => $trimmedPageName,
                     'date_from' => $dateFromNormalized,
                     'date_to' => $dateToNormalized,
                 ],
@@ -421,6 +429,30 @@ SQL);
         $stmt->execute();
 
         return array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'module');
+    }
+
+    /**
+     * Exact page names (job types) with the module group each belongs to.
+     *
+     * @return list<array{page: string, module: string}>
+     */
+    public function pages(int $mainId): array
+    {
+        $moduleSql = $this->pageModuleSql();
+        $stmt = $this->db->pdo()->prepare(<<<SQL
+SELECT log.lpage AS page, {$moduleSql} AS module
+FROM tblaudit_trail log
+WHERE log.lmain_id = :main_id AND TRIM(COALESCE(log.lpage, '')) <> ''
+GROUP BY log.lpage
+ORDER BY log.lpage ASC
+SQL);
+        $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
+        $stmt->execute();
+
+        return array_map(
+            static fn (array $row): array => ['page' => (string) $row['page'], 'module' => (string) $row['module']],
+            $stmt->fetchAll(PDO::FETCH_ASSOC)
+        );
     }
 
     private function pageModuleSql(): string

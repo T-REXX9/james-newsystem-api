@@ -36,6 +36,7 @@ final class PermissionMiddleware
     {
         // Step 1: Extract and verify JWT token
         $claims = $this->extractAuthClaims();
+        \App\Support\ActivityAuditSafetyNet::setActor($claims);
 
         // Owner (user_type=1) has full access to everything
         $userType = (string) ($claims['user_type'] ?? '');

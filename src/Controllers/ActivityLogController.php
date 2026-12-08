@@ -28,6 +28,7 @@ final class ActivityLogController
             trim((string) ($query['module'] ?? '')),
             trim((string) ($query['date_from'] ?? '')),
             trim((string) ($query['date_to'] ?? '')),
+            trim((string) ($query['page_name'] ?? '')),
             max(1, (int) ($query['page'] ?? 1)),
             max(1, (int) ($query['per_page'] ?? 100)),
             filter_var($query['include_total'] ?? false, FILTER_VALIDATE_BOOL)
@@ -53,7 +54,15 @@ final class ActivityLogController
             throw new HttpException(422, 'main_id is required');
         }
 
-        return ['items' => $this->repo->modules($mainId)];
+        // One scan: module groups are derived from the exact page (job type) list.
+        $pages = $this->repo->pages($mainId);
+        $modules = array_values(array_unique(array_column($pages, 'module')));
+        sort($modules, SORT_STRING);
+
+        return [
+            'items' => $modules,
+            'pages' => $pages,
+        ];
     }
 
     public function deletionDetail(array $params = [], array $query = [], array $body = []): array

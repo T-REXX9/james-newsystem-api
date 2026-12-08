@@ -8,6 +8,8 @@ $salesReturn = file_get_contents(__DIR__ . '/../src/Repositories/SalesReturnRepo
 
 $checks = [
     'activity type filter is applied server-side' => str_contains($activity, 'log.laction = :action'),
+    'job type (exact page) filter is applied server-side' => str_contains($activity, 'log.lpage = :page_name'),
+    'job type list is exposed with its module group' => str_contains($activity, 'public function pages(int $mainId)'),
     'collection create is consistently named' => str_contains($collection, "'Create Collection Entry'"),
     'collection posting is consistently named' => str_contains($collection, "'Post Collection Entry'"),
     'sales return create is consistently named' => str_contains($salesReturn, "'Create Sales Return Entry'"),

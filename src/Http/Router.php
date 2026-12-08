@@ -4,13 +4,21 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Support\ActivityAuditSafetyNet;
 use App\Support\Exceptions\HttpException;
 use Throwable;
 
 final class Router
 {
-    /** @var array<string, array<int, array{pattern: string, handler: callable}>> */
+    /** @var array<string, array<int, array{pattern: string, path: string, handler: callable}>> */
     private array $routes = [];
+
+    private ?ActivityAuditSafetyNet $auditSafetyNet = null;
+
+    public function setAuditSafetyNet(ActivityAuditSafetyNet $auditSafetyNet): void
+    {
+        $this->auditSafetyNet = $auditSafetyNet;
+    }
 
     public function get(string $path, callable $handler): void
     {
@@ -37,6 +45,7 @@ final class Router
         $regex = preg_replace('#\{([a-zA-Z0-9_]+)\}#', '(?P<$1>[^/]+)', $path);
         $this->routes[strtoupper($method)][] = [
             'pattern' => '#^' . $regex . '$#',
+            'path' => $path,
             'handler' => $handler,
         ];
     }
@@ -61,7 +70,13 @@ final class Router
                 }
 
                 $query = $_GET ?? [];
+                $auditNet = $this->auditSafetyNet !== null && ActivityAuditSafetyNet::isWriteMethod($method)
+                    ? $this->auditSafetyNet
+                    : null;
+                ActivityAuditSafetyNet::resetActor();
+                $auditSnapshot = $auditNet?->begin();
                 $result = ($route['handler'])($params, $query, $body);
+                $auditNet?->complete($auditSnapshot, $method, $route['path'], $params, $body, $result);
                 if ($result === null && headers_sent()) {
                     return;
                 }
