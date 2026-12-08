@@ -1315,6 +1315,11 @@ SQL;
 
         $normalizedLeft = $this->normalizeCompanyNameForDuplicateDetection($left);
         $normalizedRight = $this->normalizeCompanyNameForDuplicateDetection($right);
+        // Same core name once generic words are removed, e.g. "Albert Diesel
+        // Calibration" and "ALBERT DIESEL" both reduce to "albert".
+        if (strlen($normalizedLeft) >= 2 && $normalizedLeft === $normalizedRight) {
+            return 'company_similar';
+        }
         if (strlen($normalizedLeft) < 8 || strlen($normalizedRight) < 8) {
             return null;
         }
@@ -1332,7 +1337,11 @@ SQL;
     private function normalizeCompanyNameForDuplicateDetection(string $company): string
     {
         $tokens = preg_split('/[^a-z0-9]+/', strtolower(trim($company))) ?: [];
-        $ignoredTokens = ['calibration', 'diesel'];
+        // Generic business words do not identify a customer.
+        $ignoredTokens = [
+            'calibration', 'calib', 'diesel', 'service', 'services', 'svc', 'center', 'centre', 'ctr',
+            'shop', 'co', 'company', 'inc', 'corp', 'corporation', 'and', 'the',
+        ];
         $tokens = array_filter(
             $tokens,
             static fn (string $token): bool => $token !== '' && !in_array($token, $ignoredTokens, true),
@@ -2290,7 +2299,8 @@ SQL;
         $tinNormalized = $this->normalizeCustomerTin($tin);
 
         $sql = <<<SQL
-SELECT COALESCE(p.lcompany, '') AS company
+SELECT COALESCE(p.lcompany, '') AS company,
+       LOWER(TRIM(p.lcompany)) = LOWER(:company_match) AS company_matches
 FROM tblpatient p
 WHERE p.lmain_id = :main_id
   AND COALESCE(p.ldeleted, 0) = 0
@@ -2305,6 +2315,7 @@ SQL;
         $params = [
             'main_id' => $mainId,
             'company' => $company,
+            'company_match' => $company,
             'tin_present' => $tinNormalized === '' ? 0 : 1,
             'tin_normalized' => $tinNormalized,
         ];
@@ -2312,7 +2323,7 @@ SQL;
             $sql .= ' AND p.lsessionid <> :exclude_session_id';
             $params['exclude_session_id'] = $excludeSessionId;
         }
-        $sql .= ' LIMIT 1';
+        $sql .= ' ORDER BY company_matches DESC LIMIT 1';
 
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($params);
@@ -2322,6 +2333,13 @@ SQL;
         }
 
         $existingCompany = trim((string) ($row['company'] ?? ''));
+        // A reason may override a shared TIN, never an identical company name.
+        if ((int) ($row['company_matches'] ?? 0) === 1) {
+            throw new RuntimeException(
+                'This customer is already recorded: ' . $existingCompany
+                . '. Use the existing record, or add the branch or location to the name if this is a different business.'
+            );
+        }
         if ($allowOverride) {
             return;
         }

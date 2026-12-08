@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\Exceptions\HttpException;
 use App\Support\CustomerLedgerCalculator;
 use PDO;
 
@@ -160,6 +161,22 @@ SQL;
      */
     public function create(int $mainId, int $userId, array $data): array
     {
+        // This endpoint has no duplicate review step, so refuse any match the
+        // Customer Database form would warn about.
+        $matches = (new CustomerDatabaseRepository($this->db))->findSimilarCustomers($mainId, [
+            'company' => (string) ($data['company'] ?? ''),
+            'tin' => (string) ($data['tin'] ?? ''),
+            'phone' => (string) ($data['phone'] ?? ''),
+            'mobile' => (string) ($data['mobile'] ?? ''),
+        ]);
+        if ($matches !== []) {
+            throw new HttpException(
+                422,
+                'A matching or similar customer already exists: ' . (string) ($matches[0]['company'] ?? '')
+                . '. Add the customer from Customer Database to review the matches.'
+            );
+        }
+
         $sessionId = trim((string) ($data['sessionId'] ?? $data['id'] ?? ''));
         if ($sessionId === '') {
             $sessionId = $this->generateSessionId($mainId);
