@@ -279,7 +279,7 @@ SELECT
             '-'
         )
         WHEN LOWER(TRIM(COALESCE(log.lpage, ''))) = 'customer requests' THEN COALESCE(
-            NULLIF((SELECT COALESCE(NULLIF(TRIM(customer.lpatient_code), ''), NULLIF(TRIM(customer.lcompany), ''), NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(request.payload, '$.company'))), ''))
+            NULLIF((SELECT COALESCE(NULLIF(TRIM(CONVERT(customer.lpatient_code USING utf8mb4)), ''), NULLIF(TRIM(CONVERT(customer.lcompany USING utf8mb4)), ''), NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(request.payload, '$.company'))), ''))
                 FROM customer_requests request
                 LEFT JOIN tblpatient customer ON customer.lmain_id = request.main_id
                     AND CAST(customer.lsessionid AS BINARY) = CAST(request.contact_id AS BINARY)
