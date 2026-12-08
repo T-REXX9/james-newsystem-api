@@ -45,10 +45,12 @@ $pdo->exec('CREATE TABLE tblinventory_logs (
     lin REAL,
     lout REAL,
     ldateadded TEXT,
+    lrefno TEXT,
     ltransaction_type TEXT,
     lstatus_logs TEXT
 )');
 $pdo->exec('CREATE TABLE tblbranch (lid INTEGER PRIMARY KEY, lname TEXT)');
+$pdo->exec('CREATE TABLE tblpurchase_order (lrefno TEXT, lmain_id INTEGER, ldate TEXT, ldate_recieved TEXT)');
 
 $reflection = new ReflectionClass($db);
 $property = $reflection->getProperty('pdo');
@@ -72,6 +74,11 @@ $pdo->exec("INSERT INTO tblinventory_logs
     (5, 'item-3', 'MAIN', 4, 0, '2026-09-01 10:00:00', 'Receiving', '+'),
     (6, 'item-3', 'MAIN', 9, 0, '2026-09-01 10:00:00', 'Receiving', '+')");
 $pdo->exec("INSERT INTO tblbranch (lid, lname) VALUES (1, 'MAIN')");
+$pdo->exec("INSERT INTO tblpurchase_order (lrefno, lmain_id, ldate)
+    VALUES ('backdated-rr', 1, '2026-08-12 09:15:00')");
+$pdo->exec("UPDATE tblinventory_logs
+    SET lrefno = 'backdated-rr', ldateadded = '2026-11-23 19:32:00'
+    WHERE lid = 3");
 
 $repo = new InventoryReportRepository($db);
 $result = $repo->report(1, [
@@ -87,7 +94,7 @@ $result = $repo->report(1, [
 inventory_report_expect(count($result['items']) === 3, 'report returns the inventory items');
 inventory_report_expect(
     ($result['items'][0]['last_transaction_date'] ?? '') === '2026-08-27 14:30:00',
-    'report returns the latest valid inventory transaction date'
+    'later log timestamp on a backdated Receiving does not override the latest transaction date'
 );
 inventory_report_expect(
     ($result['items'][0]['last_rr_date'] ?? '') === '2026-08-12 09:15:00',

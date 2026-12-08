@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\ReceivingDateSql;
 use PDO;
 
 final class ReorderReportRepository
@@ -753,6 +754,7 @@ SQL;
         $identifiers = [];
         if ($sessions !== []) $identifiers[] = 'pi.litem_refno IN (' . $sessionClause . ')';
         if ($itemCodes !== []) $identifiers[] = 'pi.litem_code IN (' . $codeClause . ')';
+        $receivingDate = ReceivingDateSql::documentDate('rr');
         $sql = <<<SQL
 SELECT
     COALESCE(pi.litem_refno, '') AS item_session,
@@ -768,7 +770,7 @@ SELECT
         THEN COALESCE(pi.lqty, 0)
         ELSE 0
     END) AS DECIMAL(15,2)) AS accepted_qty,
-    COALESCE(rr.ldate_recieved, rr.ldate, '') AS receiving_date,
+    COALESCE({$receivingDate}, '') AS receiving_date,
     COALESCE(rr.luser, '') AS received_by
 FROM tblpurchase_item pi
 INNER JOIN tblpurchase_order rr ON rr.lrefno = pi.lrefno
@@ -1016,13 +1018,14 @@ SQL;
     {
         if (count($itemCodes) === 0) return [];
         [$inClause, $bind] = $this->buildInClause($itemCodes, 'rr');
+        $receivingDate = ReceivingDateSql::documentDate('po');
         $sql = <<<SQL
 SELECT
     pi.litem_code,
     pi.lrefno AS rr_refno,
     COALESCE(po.lpurchaseno, '') AS rr_no,
     COALESCE(po.ltransaction_status, 'Pending') AS rr_status,
-    COALESCE(po.ldate, '') AS last_arrival_date,
+    COALESCE({$receivingDate}, '') AS last_arrival_date,
     SUM(COALESCE(pi2.lqty, 0)) AS last_arrival_qty
 FROM tblpurchase_item pi
 INNER JOIN (
@@ -1042,7 +1045,7 @@ LEFT JOIN tblpurchase_order po
     ON po.lrefno = pi.lrefno
 WHERE COALESCE(po.ldeleted, 0) = 0
   AND LOWER(COALESCE(po.ltransaction_status, 'pending')) <> 'deleted'
-GROUP BY pi.litem_code, pi.lrefno, po.lpurchaseno, po.ltransaction_status, po.ldate
+GROUP BY pi.litem_code, pi.lrefno, po.lpurchaseno, po.ltransaction_status, po.ldate, po.ldate_recieved
 SQL;
         $stmt = $this->db->pdo()->prepare($sql);
         $this->bindParams($stmt, $bind);

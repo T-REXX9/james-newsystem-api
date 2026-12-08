@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\ReceivingDateSql;
 use PDO;
 
 final class InventoryReportRepository
@@ -182,6 +183,8 @@ final class InventoryReportRepository
      */
     private function listItems(int $mainId, array $filters): array
     {
+        $receivingMovementDate = ReceivingDateSql::effectiveDate('lg_last', 'rr_last');
+        $lastReceivingDate = ReceivingDateSql::effectiveDate('lg_rr', 'rr');
         $sql = <<<SQL
 SELECT
     itm.lid AS item_id,
@@ -195,6 +198,7 @@ SELECT
     COALESCE((
         SELECT MAX(
             CASE
+                WHEN lg_last.ltransaction_type = 'Receiving' THEN {$receivingMovementDate}
                 WHEN lg_last.ldateadded IS NULL
                   OR TRIM(lg_last.ldateadded) = ''
                   OR lg_last.ldateadded LIKE '0000-00-00%'
@@ -203,33 +207,28 @@ SELECT
             END
         )
         FROM tblinventory_logs lg_last
+        LEFT JOIN tblpurchase_order rr_last ON lg_last.ltransaction_type = 'Receiving'
+            AND rr_last.lrefno = lg_last.lrefno AND rr_last.lmain_id = itm.lmain_id
         WHERE lg_last.linvent_id = itm.lsession
     ), '') AS last_transaction_date,
     COALESCE((
-        SELECT MAX(
-            CASE
-                WHEN lg_rr.ldateadded IS NULL
-                  OR TRIM(lg_rr.ldateadded) = ''
-                  OR lg_rr.ldateadded LIKE '0000-00-00%'
-                THEN NULL
-                ELSE lg_rr.ldateadded
-            END
-        )
+        SELECT {$lastReceivingDate}
         FROM tblinventory_logs lg_rr
+        LEFT JOIN tblpurchase_order rr ON rr.lrefno = lg_rr.lrefno AND rr.lmain_id = itm.lmain_id
         WHERE lg_rr.linvent_id = itm.lsession
           AND lg_rr.ltransaction_type = 'Receiving'
           AND COALESCE(lg_rr.lin, 0) > 0
+        ORDER BY {$lastReceivingDate} IS NULL ASC, {$lastReceivingDate} DESC, lg_rr.lid DESC
+        LIMIT 1
     ), '') AS last_rr_date,
     COALESCE((
         SELECT lg_rr.lin
         FROM tblinventory_logs lg_rr
+        LEFT JOIN tblpurchase_order rr ON rr.lrefno = lg_rr.lrefno AND rr.lmain_id = itm.lmain_id
         WHERE lg_rr.linvent_id = itm.lsession
           AND lg_rr.ltransaction_type = 'Receiving'
           AND COALESCE(lg_rr.lin, 0) > 0
-          AND lg_rr.ldateadded IS NOT NULL
-          AND TRIM(lg_rr.ldateadded) <> ''
-          AND lg_rr.ldateadded NOT LIKE '0000-00-00%'
-        ORDER BY lg_rr.ldateadded DESC, lg_rr.lid DESC
+        ORDER BY {$lastReceivingDate} IS NULL ASC, {$lastReceivingDate} DESC, lg_rr.lid DESC
         LIMIT 1
     ), 0) AS last_rr_qty,
     COALESCE((
