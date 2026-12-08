@@ -576,10 +576,10 @@ final class CustomerMergeService
         if (trim($survivorId) === '' || trim($duplicateId) === '' || trim($survivorId) === trim($duplicateId)) {
             throw new HttpException(422, 'Two distinct customer session IDs are required.');
         }
-        if (trim($finalName) === '' || mb_strlen(trim($finalName)) > 255) {
+        if (trim($finalName) === '' || (function_exists('mb_strlen') ? mb_strlen(trim($finalName), 'UTF-8') : strlen(trim($finalName))) > 255) {
             throw new HttpException(422, 'A final company name between 1 and 255 characters is required.');
         }
-        if (trim($reason) === '' || mb_strlen(trim($reason)) > 2000) {
+        if (trim($reason) === '' || (function_exists('mb_strlen') ? mb_strlen(trim($reason), 'UTF-8') : strlen(trim($reason))) > 2000) {
             throw new HttpException(422, 'A merge reason between 1 and 2,000 characters is required.');
         }
         if (trim($idempotencyKey) === '' || strlen($idempotencyKey) > 128) {

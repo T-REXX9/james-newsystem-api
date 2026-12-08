@@ -36,7 +36,7 @@ final class DailyCallListNoteController
             throw new HttpException(422, 'note must be text');
         }
         $note = trim(str_replace("\r\n", "\n", $body['note']));
-        if (mb_strlen($note) > DailyCallListNoteRepository::MAX_NOTE_LENGTH) {
+        if ((function_exists('mb_strlen') ? mb_strlen($note, 'UTF-8') : strlen($note)) > DailyCallListNoteRepository::MAX_NOTE_LENGTH) {
             throw new HttpException(422, 'note must be ' . DailyCallListNoteRepository::MAX_NOTE_LENGTH . ' characters or fewer');
         }
 

@@ -290,7 +290,7 @@ final class ActivityAuditSafetyNet
         }
         $reasonParts = [];
         if ($name !== '') {
-            $reasonParts[] = mb_substr($name, 0, 120);
+            $reasonParts[] = (function_exists('mb_substr') ? mb_substr($name, 0, 120) : substr($name, 0, 120));
         }
         if ($refno !== '') {
             $reasonParts[] = 'ID: ' . $refno;
@@ -299,7 +299,7 @@ final class ActivityAuditSafetyNet
         return [
             'page' => $page,
             'action' => $action,
-            'refno' => mb_substr($refno, 0, 100),
+            'refno' => (function_exists('mb_substr') ? mb_substr($refno, 0, 100) : substr($refno, 0, 100)),
             // ASCII only: tblaudit_trail is not UTF-8.
             'reason' => implode(' - ', $reasonParts),
         ];
