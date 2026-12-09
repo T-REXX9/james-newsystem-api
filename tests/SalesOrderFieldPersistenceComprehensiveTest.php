@@ -29,7 +29,19 @@ function test_expect(bool $condition, string $message): void
 }
 
 $db = new Database(new Config('test', true, '*', 'secret', 3600, '127.0.0.1', 3306, 'test_db', 'test', 'test'));
-$pdo = new PDO('sqlite::memory:');
+// VIP spend reads posted documents through MySQL SQL; translate only the
+// functions SQLite lacks.
+$pdo = new class('sqlite::memory:') extends PDO {
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $query = str_replace(
+            ['GREATEST(', "CONCAT('invoice:', l.lrefno)", "CONCAT('order_slip:', l.lrefno)"],
+            ['MAX(', "('invoice:' || l.lrefno)", "('order_slip:' || l.lrefno)"],
+            $query
+        );
+        return parent::prepare($query, $options);
+    }
+};
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 // Create all necessary tables
@@ -84,6 +96,15 @@ $pdo->exec("INSERT INTO tblledger VALUES (1, 'cust-1', 'Debit', 'Invoice', '2026
 $pdo->exec("INSERT INTO tblinvoice_list VALUES (1, 'inv-oct', 'cust-1', '2026-10-15', '0', 0, 'Posted')");
 $pdo->exec("INSERT INTO tbldelivery_receipt VALUES (1, 'os-nov6', 'cust-1', '2026-11-06', '0', 'Posted')");
 $pdo->exec("INSERT INTO tblvip_document_discount VALUES (1, 1, 'order_slip', 'os-nov6', 'cust-1', '2026-11-06', 1, 'silver', 10, 100, 900)");
+$pdo->exec('CREATE TABLE tblinvoice_itemrec (linvoice_refno TEXT, lqty REAL, lprice REAL)');
+$pdo->exec('CREATE TABLE tbldelivery_receipt_items (lor_refno TEXT, lqty REAL, lprice REAL)');
+$pdo->exec("INSERT INTO tblinvoice_itemrec VALUES ('inv-oct', 1, 15000)");
+// Columns the posted-document read guards need, added after the positional fixture inserts.
+foreach (['tblinvoice_list', 'tbldelivery_receipt'] as $table) {
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lid INTEGER");
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lsales_refno TEXT");
+}
+$pdo->exec('ALTER TABLE tblinvoice_list ADD COLUMN ltax_type TEXT');
 
 // Seed test data
 $pdo->exec("INSERT INTO tblpatient VALUES (1, 1, 'cust-1', 'Jane', 'Doe', 'Acme Corp', '123 Main St', 'Standard', '10000', 'NET30', '12', 'Metro', 'Regular', '', 0, 0)");

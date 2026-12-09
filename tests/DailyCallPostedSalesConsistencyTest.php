@@ -91,7 +91,7 @@ $stmt = $pdo->prepare("WITH {$cte} SELECT customer_id, last_month_sales FROM sal
 $stmt->execute(['purchase_invoice_main_id' => 1, 'purchase_receipt_main_id' => 1]);
 $totals = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
 $expect((float) $totals['estancia'] === 31800.0, 'master last month matches staff posted purchases');
-$expect((float) $totals['tax-customer'] === 2016.0, 'master invoice amount matches staff');
+$expect((float) $totals['tax-customer'] === 2240.0, 'last-month VIP standing counts invoice spend before the VIP discount');
 $expect(!isset($totals['current-customer']), 'the first day of this month is excluded from last-month standing');
 $expect(App\Support\VipStanding::resolveLevel((float) $totals['estancia'], 10000, 30000) === 'gold', '31800 last-month purchases qualify for Gold');
 $pdo->exec("ALTER TABLE tblinvoice_list ADD COLUMN lcustomer_name TEXT DEFAULT ''");

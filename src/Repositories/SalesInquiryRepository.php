@@ -1344,34 +1344,26 @@ SQL;
         $salesMonth = new \DateTimeImmutable(substr($salesDate, 0, 7) . '-01');
         $benefitMonthStart = $salesMonth->modify('-1 month')->format('Y-m-01');
         $benefitMonthEnd = $salesMonth->format('Y-m-01');
-        $invoicePosted = PostedSalesDocumentSql::invoiceIsPosted('posted_invoice');
-        $receiptPosted = PostedSalesDocumentSql::deliveryReceiptIsPosted('posted_receipt');
+        // VIP tiers count last month's posted sales before VIP discounts, so a
+        // discount the customer received never lowers their next tier.
+        $invoiceFilter = 'l.lcustomerid = :invoice_customer_id AND l.ldate >= :invoice_month_start AND l.ldate < :invoice_month_end';
+        $receiptFilter = 'l.lcustomerid = :receipt_customer_id AND l.ldate >= :receipt_month_start AND l.ldate < :receipt_month_end';
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $spend = $this->db->pdo()->prepare(
-            "SELECT COALESCE(SUM(COALESCE(l.ldebit, 0)), 0)
-             FROM tblledger l
-             WHERE l.lmainid = :main_id
-               AND l.lcustomerid = :customer_id
-               AND LOWER(TRIM(COALESCE(l.ltype, ''))) = 'debit'
-               AND LOWER(TRIM(COALESCE(l.lref_name, ''))) IN ('invoice', 'order slip', 'order_slip')
-               AND l.ldatetime >= :month_start AND l.ldatetime < :month_end
-               AND (
-                   (LOWER(TRIM(COALESCE(l.lref_name, ''))) = 'invoice' AND EXISTS (
-                       SELECT 1 FROM tblinvoice_list posted_invoice
-                       WHERE posted_invoice.lmain_id = l.lmainid AND posted_invoice.lrefno = l.lrefno
-                         AND {$invoicePosted}
-                   ))
-                   OR (LOWER(TRIM(COALESCE(l.lref_name, ''))) IN ('order slip', 'order_slip') AND EXISTS (
-                       SELECT 1 FROM tbldelivery_receipt posted_receipt
-                       WHERE posted_receipt.lmain_id = l.lmainid AND posted_receipt.lrefno = l.lrefno
-                         AND {$receiptPosted}
-                   ))
-               )"
+            'SELECT COALESCE(SUM(total_amount), 0) FROM ('
+            . PostedSalesDocumentSql::customerPurchaseDocumentsSql($invoiceFilter, $receiptFilter, true)
+            . ') vip_spend_documents'
         );
+        $customerId = (string) ($inquiry['contact_id'] ?? '');
         $spend->execute([
-            'main_id' => $mainId,
-            'customer_id' => (string) ($inquiry['contact_id'] ?? ''),
-            'month_start' => $benefitMonthStart,
-            'month_end' => $benefitMonthEnd,
+            'purchase_invoice_main_id' => $mainId,
+            'purchase_receipt_main_id' => $mainId,
+            'invoice_customer_id' => $customerId,
+            'invoice_month_start' => $benefitMonthStart,
+            'invoice_month_end' => $benefitMonthEnd,
+            'receipt_customer_id' => $customerId,
+            'receipt_month_start' => $benefitMonthStart,
+            'receipt_month_end' => $benefitMonthEnd,
         ]);
 
         $config = (new VipTierSettingsRepository($this->db))->getConfig($mainId);

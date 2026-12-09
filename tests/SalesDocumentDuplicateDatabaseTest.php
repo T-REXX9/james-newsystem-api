@@ -214,6 +214,8 @@ try {
     // that SO has a VIP metadata row (the legacy redemption inference path).
     $insert('tblpatient', ['lmain_id' => 900001, 'lsessionid' => 'SILVER-INQUIRY', 'lcompany' => 'Silver inquiry customer', 'ldeleted' => 0]);
     $insert('tblinvoice_list', ['lmain_id' => 900001, 'lrefno' => 'SILVER-QUALIFIER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-11-15', 'lstatus' => 'Posted', 'lcancel' => 0, 'lcancel_invoice' => 0]);
+    // VIP tiers read posted documents (before VIP discounts), so the qualifier needs its item lines.
+    $insert('tblinvoice_itemrec', ['linvoice_refno' => 'SILVER-QUALIFIER', 'lqty' => 1, 'lprice' => 15000]);
     $insert('tblledger', ['lmainid' => 900001, 'lcustomerid' => 'SILVER-INQUIRY', 'lrefno' => 'SILVER-QUALIFIER', 'lref_name' => 'Invoice', 'ltype' => 'Debit', 'ldebit' => 15000, 'ldatetime' => '2026-11-15 12:00:00']);
     $insert('tblinventory_logs', ['linvent_id' => 'ITEM', 'linventory_id' => 1, 'lin' => 100, 'lout' => 0, 'lwarehouse' => 'WH1', 'lrefno' => 'QA-STOCK']);
     $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SILVER-INQUIRY-REF', 'linqno' => 'INQ-SILVER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-12-03', 'ltime' => '12:00:00', 'lsubmitstat' => 'Submitted', 'IsCancel' => 0]);

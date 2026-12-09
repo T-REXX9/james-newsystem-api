@@ -264,6 +264,18 @@ SQL);
 
     public function getCurrentMonthPostedSales(string $sessionId, int $mainId): float
     {
+        return $this->currentMonthSalesColumn($sessionId, $mainId, 'current_month_sales');
+    }
+
+    /** Current-month posted sales before VIP discounts: the VIP Silver/Gold progress basis. */
+    public function getCurrentMonthVipSpend(string $sessionId, int $mainId): float
+    {
+        return $this->currentMonthSalesColumn($sessionId, $mainId, 'current_month_vip_spend');
+    }
+
+    /** @param 'current_month_sales'|'current_month_vip_spend' $column */
+    private function currentMonthSalesColumn(string $sessionId, int $mainId, string $column): float
+    {
         $sessionId = trim($sessionId);
         if ($sessionId === '') {
             return 0.0;
@@ -273,7 +285,7 @@ SQL);
         $salesCtes = PostedSalesDocumentSql::currentMonthCustomerSalesCtes();
         $statement = $this->db->pdo()->prepare(<<<SQL
 WITH {$salesCtes}
-SELECT current_month_sales
+SELECT {$column}
 FROM sales_report_current_month
 WHERE customer_id = :customer_id
 SQL);
@@ -1091,6 +1103,7 @@ SQL;
             'ishinomoto_sales' => $ishinomotoSales,
             'dealership_quota' => (float) ($customer['ldealer_quota'] ?? 0),
             'monthly_sales' => $monthlySales,
+            'monthly_vip_spend' => (float) ($salesTotals['monthly_vip_spend'] ?? 0),
             'ledger_monthly_sales' => $ledgerMonthlySales,
             'last_month_sales' => $lastMonthSales,
             'customer_since' => $customerSince,
@@ -1123,7 +1136,7 @@ SQL;
     }
 
     /**
-     * @return array{dealership_sales:float,ishinomoto_sales:float,monthly_sales:float,ledger_monthly_sales:float,last_month_sales:float}
+     * @return array{dealership_sales:float,ishinomoto_sales:float,monthly_sales:float,monthly_vip_spend:float,ledger_monthly_sales:float,last_month_sales:float}
      */
     public function getCustomerSalesTotals(string $sessionId, int $mainId): array
     {
@@ -1240,7 +1253,7 @@ SQL;
     }
 
     /**
-     * @return array{dealership_sales:float,ishinomoto_sales:float,monthly_sales:float,ledger_monthly_sales:float,last_month_sales:float}
+     * @return array{dealership_sales:float,ishinomoto_sales:float,monthly_sales:float,monthly_vip_spend:float,ledger_monthly_sales:float,last_month_sales:float}
      */
     private function loadCustomerSalesTotals(string $sessionId, int $mainId): array
     {
@@ -1302,6 +1315,7 @@ SQL;
             'dealership_sales' => (float) ($row['dealership_sales'] ?? 0),
             'ishinomoto_sales' => (float) ($row['ishinomoto_sales'] ?? 0),
             'monthly_sales' => $this->getCurrentMonthPostedSales($sessionId, $mainId),
+            'monthly_vip_spend' => $this->getCurrentMonthVipSpend($sessionId, $mainId),
             'ledger_monthly_sales' => (float) ($row['ledger_monthly_sales'] ?? 0),
             'last_month_sales' => (float) ($row['last_month_sales'] ?? 0),
         ];

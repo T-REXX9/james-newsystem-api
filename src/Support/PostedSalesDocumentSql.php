@@ -31,9 +31,19 @@ final class PostedSalesDocumentSql
      * One row per posted document, using the same amounts as the current-month
      * sales CTE. Filters are internal SQL; bind their values in the caller.
      * Required tenant parameters: :purchase_invoice_main_id, :purchase_receipt_main_id.
+     *
+     * With $beforeVipDiscount the invoice amounts keep any VIP discount, which
+     * is the spend basis for VIP Silver/Gold thresholds: a VIP discount is a
+     * customer benefit and must not lower next month's tier.
      */
-    public static function customerPurchaseDocumentsSql(string $invoiceFilter, string $receiptFilter): string
-    {
+    public static function customerPurchaseDocumentsSql(
+        string $invoiceFilter,
+        string $receiptFilter,
+        bool $beforeVipDiscount = false
+    ): string {
+        $invoiceVipDeduction = $beforeVipDiscount
+            ? '0'
+            : 'CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END';
         $invoicePosted = self::invoiceIsPosted('l') . ' AND ' . AccountingReadGuard::document('invoice', 'l');
         $receiptPosted = self::deliveryReceiptIsPosted('l') . ' AND ' . AccountingReadGuard::document('order_slip', 'l');
 
@@ -45,7 +55,7 @@ SELECT
     GREATEST(
         SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
             * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END)
-        - CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END,
+        - {$invoiceVipDeduction},
         0
     ) AS total_amount
 FROM tblinvoice_list l
@@ -81,7 +91,8 @@ SQL;
     {
         $filter = "l.ldate >= DATE_SUB(DATE_FORMAT(CURDATE(), '%Y-%m-01'), INTERVAL 1 MONTH)
           AND l.ldate < DATE_FORMAT(CURDATE(), '%Y-%m-01')";
-        $documents = self::customerPurchaseDocumentsSql($filter, $filter);
+        // Last-month sales only feed VIP tiers, so they count spend before VIP discounts.
+        $documents = self::customerPurchaseDocumentsSql($filter, $filter, true);
         return <<<SQL
 sales_report_last_month AS (
     SELECT contact_id AS customer_id, SUM(total_amount) AS last_month_sales
@@ -111,6 +122,7 @@ posted_sales_current_month_documents AS (
         invoice_sales.sale_date,
         MAX(invoice_sales.sale_at) AS sale_at,
         SUM(invoice_sales.amount) AS amount,
+        SUM(invoice_sales.vip_spend) AS vip_spend,
         COUNT(*) AS document_count
     FROM (
         SELECT
@@ -119,6 +131,8 @@ posted_sales_current_month_documents AS (
             NULLIF(TRIM(l.lcustomer_name), '') AS customer_name,
             DATE(l.ldate) AS sale_date,
             MAX(l.ldate) AS sale_at,
+            SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
+                * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END) AS vip_spend,
             GREATEST(
                 SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
                     * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END)
@@ -148,6 +162,7 @@ posted_sales_current_month_documents AS (
         DATE(l.ldate) AS sale_date,
         MAX(l.ldate) AS sale_at,
         SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)) AS amount,
+        SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)) AS vip_spend,
         COUNT(DISTINCT l.lrefno) AS document_count
     FROM tbldelivery_receipt l
     INNER JOIN tbldelivery_receipt_items i ON i.lor_refno = l.lrefno
@@ -166,6 +181,8 @@ sales_report_current_month AS (
         MAX(sale_date) AS last_sale_date,
         MAX(sale_at) AS last_sale_at,
         SUM(amount) AS current_month_sales,
+        -- VIP Silver/Gold progress counts spend before VIP discounts.
+        SUM(vip_spend) AS current_month_vip_spend,
         SUM(document_count) AS document_count
     FROM posted_sales_current_month_documents
     GROUP BY customer_id

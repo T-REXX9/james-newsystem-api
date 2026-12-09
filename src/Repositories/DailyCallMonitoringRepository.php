@@ -1152,6 +1152,7 @@ CASE
     -- the Sales Report and excludes unconverted sales orders that only exist
     -- as ledger "Order Slip" debits.
     COALESCE(sales_report_current_month.current_month_sales, 0) AS current_month_sales,
+    COALESCE(sales_report_current_month.current_month_vip_spend, 0) AS current_month_vip_spend,
     COALESCE(sales_report_last_month.last_month_sales, 0) AS last_month_sales,
     COALESCE(ledger_summary.recent_three_month_sales, 0) + COALESCE(txn_summary.recent_three_month_sales, 0) AS recent_three_month_sales,
     COALESCE(ledger_summary.previous_three_month_sales, 0) + COALESCE(txn_summary.previous_three_month_sales, 0) AS previous_three_month_sales,
@@ -1535,6 +1536,8 @@ SQL;
                 'total_sales' => $totalSales,
                 'currentMonthSales' => (float) ($row['current_month_sales'] ?? 0),
                 'current_month_sales' => (float) ($row['current_month_sales'] ?? 0),
+                'currentMonthVipSpend' => (float) ($row['current_month_vip_spend'] ?? 0),
+                'current_month_vip_spend' => (float) ($row['current_month_vip_spend'] ?? 0),
                 'lastMonthSales' => (float) ($row['last_month_sales'] ?? 0),
                 'last_month_sales' => (float) ($row['last_month_sales'] ?? 0),
                 'averageMonthlySales' => $averageMonthlySales,

@@ -10,7 +10,19 @@ use App\Repositories\SalesInquiryRepository;
 use App\Repositories\VipDocumentDiscountRepository;
 
 $db = new Database(new Config('test', true, '*', 'secret', 3600, '127.0.0.1', 3306, 'test_db', 'test', 'test'));
-$pdo = new PDO('sqlite::memory:');
+// VIP spend reads posted documents through MySQL SQL; translate only the
+// functions SQLite lacks.
+$pdo = new class('sqlite::memory:') extends PDO {
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $query = str_replace(
+            ['GREATEST(', "CONCAT('invoice:', l.lrefno)", "CONCAT('order_slip:', l.lrefno)"],
+            ['MAX(', "('invoice:' || l.lrefno)", "('order_slip:' || l.lrefno)"],
+            $query
+        );
+        return parent::prepare($query, $options);
+    }
+};
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $property = (new ReflectionClass($db))->getProperty('pdo');
 $property->setValue($db, $pdo);
@@ -71,6 +83,8 @@ $pdo->exec('CREATE TABLE customer_merge_redirects (
     old_customer_session_id TEXT,
     surviving_customer_session_id TEXT
 )');
+$pdo->exec('CREATE TABLE tblinvoice_itemrec (linvoice_refno TEXT, lqty REAL, lprice REAL)');
+$pdo->exec('CREATE TABLE tbldelivery_receipt_items (lor_refno TEXT, lqty REAL, lprice REAL)');
 $pdo->exec("INSERT INTO tblvip_document_discount VALUES
     (1, 7, 'order_slip', 'os-posted', 'customer-1', '2026-09-30', 1, 'silver'),
     (2, 7, 'order_slip', 'os-cancelled', 'customer-1', '2026-08-30', 1, 'silver'),
@@ -97,6 +111,8 @@ $insertPostedInvoiceSpend = static function (string $customerId, float $spend, s
         "INSERT INTO tblinvoice_list VALUES (7, :refno, :customer_id, '2026-08-15', '0', 0, 'Posted')"
     );
     $invoice->execute(['refno' => $invoiceRefno, 'customer_id' => $customerId]);
+    $item = $pdo->prepare('INSERT INTO tblinvoice_itemrec (linvoice_refno, lqty, lprice) VALUES (:refno, 1, :spend)');
+    $item->execute(['refno' => $invoiceRefno, 'spend' => $spend]);
 };
 $insertPostedInvoiceSpend('customer-1', 30000, 'inv-gold-august');
 $insertPostedInvoiceSpend('customer-silver-redeemed', 15000, 'inv-silver-redeemed-august');
@@ -130,6 +146,16 @@ $pdo->exec("INSERT INTO tbldelivery_receipt VALUES
     (7, 'os-silver-legacy-merged-september', 'old-customer-silver-merged', '2026-09-11', 0, 'Posted')");
 $pdo->exec("INSERT INTO customer_merge_redirects VALUES
     (7, 'old-customer-silver-merged', 'customer-silver-merged-legacy')");
+
+// Columns the posted-document read guards need, added after the positional fixture inserts.
+foreach (['tblinvoice_list', 'tbldelivery_receipt'] as $table) {
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lid INTEGER");
+    $pdo->exec("ALTER TABLE {$table} ADD COLUMN lsales_refno TEXT");
+}
+$pdo->exec('ALTER TABLE tblinvoice_list ADD COLUMN ltax_type TEXT');
+$pdo->exec('ALTER TABLE tblvip_document_discount ADD COLUMN ldiscount_amount REAL DEFAULT 0');
+$pdo->exec('ALTER TABLE tbltransaction ADD COLUMN invoice_refno TEXT');
+$pdo->exec('ALTER TABLE tbltransaction ADD COLUMN ldr_refno TEXT');
 
 $vipRepository = new VipDocumentDiscountRepository($db);
 $months = $vipRepository->redeemedSilverBenefitMonths(7, 'customer-1');
