@@ -326,6 +326,26 @@ SQL);
     /**
      * @return array{items: array<int, array<string, mixed>>, meta: array<string, mixed>}
      */
+    /** A record marked Prospect (profile type or status 3). */
+    private static function prospectSql(string $alias = 'p'): string
+    {
+        return "(COALESCE({$alias}.lprofile_type, 'Old') = 'Prospect' OR COALESCE({$alias}.lstatus, 1) = 3)";
+    }
+
+    /**
+     * Customers are every record except prospects with no ledger history.
+     * A prospect that already has sales (any ledger entry) is a customer.
+     */
+    public static function isCustomerSql(string $alias = 'p'): string
+    {
+        $prospect = self::prospectSql($alias);
+        return "(NOT {$prospect} OR EXISTS (
+            SELECT 1 FROM tblledger customer_history
+            WHERE customer_history.lcustomerid = {$alias}.lsessionid
+              AND customer_history.lmainid = {$alias}.lmain_id
+        ))";
+    }
+
     public function listCustomers(
         int $mainId,
         string $search = '',
@@ -361,6 +381,10 @@ SQL);
                 $where[] = "(COALESCE(p.lprofile_type, 'Old') = 'Prospect' OR COALESCE(p.lstatus, 1) = 3)";
             } elseif ($normalizedStatus === 'blacklisted') {
                 $where[] = "COALESCE(p.ldebt_type, 'Good') = 'Bad'";
+            } elseif ($normalizedStatus === 'customers') {
+                $where[] = self::isCustomerSql('p');
+            } elseif ($normalizedStatus === 'prospects') {
+                $where[] = 'NOT ' . self::isCustomerSql('p');
             }
         }
 
@@ -429,6 +453,7 @@ SQL;
             : "'' AS discount_code,";
 
         $paginationSql = $loadAllPickerCustomers ? '' : ' LIMIT :limit OFFSET :offset';
+        $isCustomerSql = self::isCustomerSql('p');
         $sql = $isPickerMode ? <<<SQL
 SELECT
     p.lid AS id,
@@ -462,6 +487,7 @@ SELECT
     COALESCE(p.lpreferred_brand, '') AS preferred_brand,
     COALESCE(p.lstatus, 1) AS status,
     COALESCE(p.lprofile_type, 'Old') AS profile_type,
+    CASE WHEN {$isCustomerSql} THEN 1 ELSE 0 END AS is_customer,
     COALESCE((
         SELECT old_customer.loldname
         FROM tlbCustomer_Details old_customer
@@ -497,6 +523,7 @@ SELECT
     COALESCE(p.lphone, '') AS phone,
     COALESCE(p.lmobile, '') AS mobile,
     COALESCE(p.lprofile_type, 'Old') AS profile_type,
+    CASE WHEN {$isCustomerSql} THEN 1 ELSE 0 END AS is_customer,
     COALESCE(p.lverification, '') AS verification,
     COALESCE(p.lencoded_by, 0) AS prospect_creator_id,
     EXISTS (
@@ -688,6 +715,7 @@ SQL;
     public function getCustomer(int $mainId, string $sessionId): ?array
     {
         $ledgerGuard = AccountingReadGuard::ledger('l');
+        $isCustomerSql = self::isCustomerSql('p');
         $discountCodeSelect = $this->hasCustomerDiscountCodeColumn()
             ? "COALESCE(p.ldiscount_code, '') AS discount_code,"
             : "'' AS discount_code,";
@@ -711,6 +739,7 @@ SELECT
     COALESCE(p.lphone, '') AS phone,
     COALESCE(p.lmobile, '') AS mobile,
     COALESCE(p.lprofile_type, 'Old') AS profile_type,
+    CASE WHEN {$isCustomerSql} THEN 1 ELSE 0 END AS is_customer,
     COALESCE(p.lverification, '') AS verification,
     COALESCE(p.lstatus, 1) AS status,
     COALESCE(p.ltransaction_type, '') AS transaction_type,

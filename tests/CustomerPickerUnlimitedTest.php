@@ -22,6 +22,8 @@ $pdo = new PDO('sqlite::memory:');
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $pdo->exec('CREATE TABLE tblpatient (lid INTEGER PRIMARY KEY, lmain_id INTEGER, lsessionid TEXT, lpatient_code TEXT, lcompany TEXT, lstatus INTEGER, ldeleted INTEGER, lemail TEXT, lphone TEXT, lmobile TEXT, lsales_person INTEGER, laddress TEXT, ldelivery_address TEXT, larea TEXT, lcity TEXT, lprovince TEXT, ltin TEXT, lprice_group TEXT, lbusiness_line TEXT, lterms TEXT, ltransaction_type TEXT, lvat_type TEXT, lvat_percent REAL, lsince TEXT, ldealer_since TEXT, ldealer_quota REAL, lcredit REAL, ldebt_type TEXT, lpreferred_brand TEXT, lprofile_type TEXT)');
 $pdo->exec('CREATE TABLE tblaccount (lid INTEGER PRIMARY KEY, lstatus INTEGER, lfname TEXT, llname TEXT)');
+// Customer vs prospect (case 182) checks ledger history.
+$pdo->exec('CREATE TABLE tblledger (lcustomerid TEXT, lmainid INTEGER)');
 $pdo->exec('CREATE TABLE tblpatient_stars (lmain_id INTEGER, lsessionid TEXT, lis_starred INTEGER)');
 $pdo->exec('CREATE TABLE tblinvoice_list (lmain_id INTEGER, lrefno TEXT, lcustomerid TEXT, lcustomer_name TEXT, lcancel TEXT, lcancel_invoice INTEGER, lstatus TEXT)');
 $pdo->exec('CREATE TABLE tblinvoice_itemrec (linvoice_refno TEXT)');

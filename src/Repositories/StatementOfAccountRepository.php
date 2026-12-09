@@ -19,6 +19,8 @@ final class StatementOfAccountRepository
     public function listCustomers(int $mainId, string $search = '', int $limit = 100, ?string $userType = null): array
     {
         $loadAllCustomers = $limit === 0 && trim($search) === '';
+        // Prospects without sales history have no statement (case 182).
+        $customerOnly = CustomerDatabaseRepository::isCustomerSql('p');
         $params = [];
         if (trim((string) $userType) !== '1') {
             $sql = <<<SQL
@@ -31,6 +33,7 @@ FROM tblpatient p
 WHERE p.lmain_id = :main_id
   AND COALESCE(p.lstatus, 0) = 1
   AND COALESCE(p.ldeleted, 0) = 0
+  AND {$customerOnly}
 SQL;
             $params['main_id'] = $mainId;
         } else {
@@ -43,6 +46,7 @@ SELECT
 FROM tblpatient p
 WHERE COALESCE(p.lstatus, 0) = 1
   AND COALESCE(p.ldeleted, 0) = 0
+  AND {$customerOnly}
 SQL;
         }
 
