@@ -54,6 +54,7 @@ $expected = [
     '/api/v1/vip-tier-settings' => '$requireMasterUser',
     '/api/v1/daily-call-monitoring/monthly-target' => '$requireMasterUser',
     '/api/v1/daily-call-monitoring/list-notes' => '$requireMasterUser',
+    '/api/v1/daily-call-monitoring/call-scripts' => '$requireMasterUser',
     '/api/v1/invoices/{invoiceRefno}/actions/update_number' => '$requireActionAuth',
     '/api/v1/invoices/number-sequence' => '$requireMasterUser',
     '/api/v1/server-maintenance/automatic-backup' => '$requireMasterUser',

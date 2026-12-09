@@ -67,6 +67,7 @@ use App\Controllers\ProfitProtectionController;
 use App\Controllers\VipTierSettingsController;
 use App\Controllers\DailyCallTargetController;
 use App\Controllers\DailyCallListNoteController;
+use App\Controllers\DailyCallScriptController;
 use App\Controllers\ServerMaintenanceController;
 use App\Controllers\RolePermissionController;
 use App\Services\DatabaseBackupService;
@@ -248,6 +249,7 @@ require __DIR__ . '/Controllers/ProfitProtectionController.php';
 require __DIR__ . '/Controllers/VipTierSettingsController.php';
 require __DIR__ . '/Controllers/DailyCallTargetController.php';
 require __DIR__ . '/Controllers/DailyCallListNoteController.php';
+require __DIR__ . '/Controllers/DailyCallScriptController.php';
 require __DIR__ . '/Controllers/ServerMaintenanceController.php';
 require __DIR__ . '/Controllers/RolePermissionController.php';
 require __DIR__ . '/Controllers/CustomerDuplicateRequestController.php';
@@ -420,6 +422,7 @@ function app_router(): Router
     $vipTierSettingsController = new VipTierSettingsController(new App\Repositories\VipTierSettingsRepository($db));
     $dailyCallTargetController = new DailyCallTargetController(new App\Repositories\DailyCallTargetRepository($db));
     $dailyCallListNoteController = new DailyCallListNoteController(new App\Repositories\DailyCallListNoteRepository($db));
+    $dailyCallScriptController = new DailyCallScriptController(new App\Repositories\DailyCallScriptRepository($db));
     $customerMergeService = new App\Services\CustomerMergeService($db);
     $customerDuplicateRequestController = new CustomerDuplicateRequestController($db, $customerMergeService);
     $customerMergeController = new CustomerMergeController($customerMergeService);
@@ -1483,6 +1486,9 @@ function app_router(): Router
     // Daily Call Monitoring owner notes per list (staff read, Master User writes)
     $router->get('/api/v1/daily-call-monitoring/list-notes', $requireBearerAuthWithClaims([$dailyCallListNoteController, 'index']));
     $router->patch('/api/v1/daily-call-monitoring/list-notes', $requireMasterUser([$dailyCallListNoteController, 'update']));
+    // Daily Call Monitoring call scripts per list and color (staff read, Master User writes)
+    $router->get('/api/v1/daily-call-monitoring/call-scripts', $requireBearerAuthWithClaims([$dailyCallScriptController, 'index']));
+    $router->patch('/api/v1/daily-call-monitoring/call-scripts', $requireMasterUser([$dailyCallScriptController, 'update']));
     // Server Maintenance (Master User only)
     $router->get('/api/v1/server-maintenance/status', $requireBearerAuthWithClaims([$serverMaintenanceController, 'status']));
     $router->get('/api/v1/server-maintenance/database-backup', $requireBearerAuthWithClaims([$serverMaintenanceController, 'downloadDatabaseBackup']));
