@@ -18,6 +18,7 @@ use App\Controllers\AdjustmentEntryController;
 use App\Controllers\ActivityLogController;
 use App\Controllers\AccessGroupController;
 use App\Controllers\DailyCallMonitoringController;
+use App\Controllers\IncidentAttachmentController;
 use App\Controllers\CallSystemController;
 use App\Controllers\FastSlowInventoryReportController;
 use App\Controllers\FreightChargesController;
@@ -204,6 +205,7 @@ require __DIR__ . '/Controllers/MessagesController.php';
 require __DIR__ . '/Controllers/NotificationsController.php';
 require __DIR__ . '/Controllers/ProfilesController.php';
 require __DIR__ . '/Controllers/DailyCallMonitoringController.php';
+require __DIR__ . '/Controllers/IncidentAttachmentController.php';
 require __DIR__ . '/Controllers/CallSystemController.php';
 require __DIR__ . '/Controllers/FastSlowInventoryReportController.php';
 require __DIR__ . '/Controllers/FreightChargesController.php';
@@ -356,6 +358,12 @@ function app_router(): Router
         new App\Repositories\CallReportRepository($db),
         new App\Repositories\CustomerDatabaseRepository($db),
         new App\Repositories\CustomerRepository($db),
+        $mergeRedirects
+    );
+    $incidentAttachmentController = new IncidentAttachmentController(
+        new App\Support\IncidentAttachmentStore(),
+        new App\Repositories\DailyCallMonitoringRepository($db),
+        $db->pdo(),
         $mergeRedirects
     );
     $callSystemController = new CallSystemController(
@@ -1093,6 +1101,10 @@ function app_router(): Router
     $router->patch('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/read', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markCallReportThreadRead']));
     $router->post('/api/v1/daily-call-monitoring/incident-reports', $requireActionAuth([$dailyCallMonitoringController, 'createIncidentReport'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/decision', $requireApproverAction([$dailyCallMonitoringController, 'reviewIncidentReport'], ['Sales Return (Credit)', 'Sales Return', 'SR']));
+    $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads', $requireActionAuth([$incidentAttachmentController, 'createUpload'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}/chunks', $requireActionAuth([$incidentAttachmentController, 'appendChunk'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->delete('/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}', $requireActionAuth([$incidentAttachmentController, 'discardUpload'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/incident-attachments/{filename}', $requireBearerAuthWithClaims([$incidentAttachmentController, 'download']));
     $router->post('/api/v1/call-system/devices/register', $requireBearerAuthWithClaims([$callSystemController, 'registerDevice']));
     $router->post('/api/v1/call-system/devices/heartbeat', $requireBearerAuthWithClaims([$callSystemController, 'heartbeat']));
     $router->post('/api/v1/call-system/call-logs', $requireBearerAuthWithClaims([$callSystemController, 'createCallLog']));
