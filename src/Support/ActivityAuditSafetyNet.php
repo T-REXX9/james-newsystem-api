@@ -109,6 +109,7 @@ final class ActivityAuditSafetyNet
         'suppliers' => 'Supplier Record',
         'categories' => 'Category',
         'couriers' => 'Courier',
+        'payment-terms' => 'Payment Terms',
         'remark-templates' => 'Remark Templates',
         'message-templates' => 'Message Templates',
         'campaigns' => 'Campaign',

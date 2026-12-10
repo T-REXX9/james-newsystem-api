@@ -6,6 +6,7 @@ use App\Config;
 use App\Controllers\CollectionController;
 use App\Controllers\ContactsController;
 use App\Controllers\CourierController;
+use App\Controllers\PaymentTermController;
 use App\Controllers\MessagesController;
 use App\Controllers\NotificationsController;
 use App\Controllers\ProfilesController;
@@ -135,6 +136,7 @@ require __DIR__ . '/Repositories/AccountsReceivableRepository.php';
 require __DIR__ . '/Repositories/CollectionRepository.php';
 require __DIR__ . '/Repositories/ContactsRepository.php';
 require __DIR__ . '/Repositories/CourierRepository.php';
+require __DIR__ . '/Repositories/PaymentTermRepository.php';
 require __DIR__ . '/Repositories/MessagesRepository.php';
 require __DIR__ . '/Repositories/NotificationsRepository.php';
 require __DIR__ . '/Repositories/ProfilesRepository.php';
@@ -205,6 +207,7 @@ require __DIR__ . '/Controllers/AccountsReceivableController.php';
 require __DIR__ . '/Controllers/CollectionController.php';
 require __DIR__ . '/Controllers/ContactsController.php';
 require __DIR__ . '/Controllers/CourierController.php';
+require __DIR__ . '/Controllers/PaymentTermController.php';
 require __DIR__ . '/Controllers/MessagesController.php';
 require __DIR__ . '/Controllers/NotificationsController.php';
 require __DIR__ . '/Controllers/ProfilesController.php';
@@ -351,6 +354,7 @@ function app_router(): Router
     $collectionController = new CollectionController($collectionRepository, $mergeRedirects);
     $contactsController = new ContactsController(new App\Repositories\ContactsRepository($db));
     $courierController = new CourierController(new App\Repositories\CourierRepository($db));
+    $paymentTermController = new PaymentTermController(new App\Repositories\PaymentTermRepository($db));
     $messagesController = new MessagesController(new App\Repositories\MessagesRepository($db));
     $notificationsController = new NotificationsController(new App\Repositories\NotificationsRepository($db));
     $profilesController = new ProfilesController(new App\Repositories\ProfilesRepository($db));
@@ -1432,6 +1436,19 @@ function app_router(): Router
     $router->post('/api/v1/couriers', $requireActionAuth([$courierController, 'create'], 'Courier', 'add'));
     $router->patch('/api/v1/couriers/{courierId}', $requireActionAuth([$courierController, 'update'], 'Courier', 'edit'));
     $router->delete('/api/v1/couriers/{courierId}', $requireActionAuth([$courierController, 'delete'], 'Courier', 'delete'));
+    // Customer forms on several pages pick from this list, so any signed-in
+    // user of the account may read it; writes follow Payment Terms access.
+    $router->get('/api/v1/payment-terms', $requireBearerAuthWithClaims(static function (array $params = [], array $query = [], array $body = []) use ($paymentTermController): array {
+        $mainId = (int) (($body['__auth_claims'] ?? [])['main_userid'] ?? 0);
+        if ($mainId <= 0) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+        $query['main_id'] = (string) $mainId;
+        return $paymentTermController->list($params, $query, $body);
+    }));
+    $router->post('/api/v1/payment-terms', $requireActionAuth([$paymentTermController, 'create'], 'Payment Terms', 'add'));
+    $router->patch('/api/v1/payment-terms/{termId}', $requireActionAuth([$paymentTermController, 'update'], 'Payment Terms', 'edit'));
+    $router->delete('/api/v1/payment-terms/{termId}', $requireActionAuth([$paymentTermController, 'delete'], 'Payment Terms', 'delete'));
     $router->get('/api/v1/categories', $requireViewAuth([$categoryController, 'list'], 'Category Management'));
     $router->get('/api/v1/categories/{categoryId}', $requireViewAuth([$categoryController, 'show'], 'Category Management'));
     $router->post('/api/v1/categories', $requireActionAuth([$categoryController, 'create'], 'Category', 'add'));
