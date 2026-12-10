@@ -143,6 +143,33 @@ final class SalesInquiryController
         return $record;
     }
 
+    /** Case 183: save or clear why the inquiry did not push through. */
+    public function setNoSaleReason(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = (int) ($body['main_id'] ?? 0);
+        $inquiryRefno = trim((string) ($params['inquiryRefno'] ?? ''));
+        if ($mainId <= 0 || $inquiryRefno === '') {
+            throw new HttpException(422, 'main_id and inquiryRefno are required');
+        }
+
+        try {
+            $record = $this->repo->setNoSaleReason(
+                $mainId,
+                $inquiryRefno,
+                (string) ($body['reason'] ?? ''),
+                (string) ($body['note'] ?? ''),
+                (int) ($body['user_id'] ?? 0)
+            );
+        } catch (RuntimeException $e) {
+            throw new HttpException(422, $e->getMessage());
+        }
+        if ($record === null) {
+            throw new HttpException(404, 'Sales inquiry not found');
+        }
+
+        return $record;
+    }
+
     public function delete(array $params = [], array $query = [], array $body = []): array
     {
         $mainId = (int) ($query['main_id'] ?? 0);

@@ -9,6 +9,7 @@ use App\Repositories\NotificationsRepository;
 use App\Support\AuditTrailWriter;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\SalesDocumentDateCascade;
+use App\Support\SalesInquiryNoSaleReasonStore;
 use App\Support\Exceptions\HttpException;
 use App\Support\VipStanding;
 use PDO;
@@ -201,8 +202,11 @@ SQL;
 
         $aggregateByRef = $this->fetchListAggregatesByRefnos($refnos);
         $vipByRef = (new VipDocumentDiscountRepository($this->db))->mapForType('sales_inquiry', $refnos);
+        $noSaleByRef = (new SalesInquiryNoSaleReasonStore($this->db))->mapForRefnos($mainId, $refnos);
         foreach ($items as &$row) {
             $ref = (string) ($row['inquiry_refno'] ?? '');
+            $row['no_sale_reason'] = $noSaleByRef[$ref]['reason'] ?? '';
+            $row['no_sale_reason_note'] = $noSaleByRef[$ref]['note'] ?? '';
             $agg = $aggregateByRef[$ref] ?? ['item_count' => 0, 'grand_total' => 0.0];
             $row['item_count'] = (int) ($agg['item_count'] ?? 0);
             $row['grand_total'] = (float) ($agg['grand_total'] ?? 0);
@@ -379,6 +383,9 @@ SQL;
             return null;
         }
         $record = $this->attachInquiryAccountAttribution([$record])[0];
+        $noSale = (new SalesInquiryNoSaleReasonStore($this->db))->mapForRefnos($mainId, [$inquiryRefno])[$inquiryRefno] ?? null;
+        $record['no_sale_reason'] = $noSale['reason'] ?? '';
+        $record['no_sale_reason_note'] = $noSale['note'] ?? '';
 
         $record['items'] = $this->listItems($inquiryRefno);
         $record['item_count'] = count($record['items']);
@@ -877,6 +884,32 @@ SQL;
             return $row;
         }
         return array_merge($row, $vip);
+    }
+
+    /** Case 183: record why an inquiry did not push through. Allowed until it becomes a sales order. */
+    public function setNoSaleReason(int $mainId, string $inquiryRefno, string $reason, string $note, int $actorId): ?array
+    {
+        $existing = $this->getInquiry($mainId, $inquiryRefno);
+        if ($existing === null) {
+            return null;
+        }
+        $soRefno = trim((string) ($existing['so_refno'] ?? ''));
+        $activeHeaderOrder = false;
+        if ($soRefno !== '') {
+            $soStmt = $this->db->pdo()->prepare(
+                'SELECT 1 FROM tbltransaction WHERE lmain_id = :main_id AND lrefno = :refno AND COALESCE(lcancel, 0) = 0 LIMIT 1'
+            );
+            $soStmt->execute(['main_id' => (string) $mainId, 'refno' => $soRefno]);
+            $activeHeaderOrder = $soStmt->fetchColumn() !== false;
+        }
+        if ($activeHeaderOrder || $this->findLinkedSalesRefno($mainId, $inquiryRefno) !== '') {
+            throw new RuntimeException('This inquiry already became a sales order, so it has no "did not push through" reason.');
+        }
+
+        (new SalesInquiryNoSaleReasonStore($this->db))->save($mainId, $inquiryRefno, $reason, $note, $actorId);
+        (new AuditTrailWriter($this->db->pdo()))->write($mainId, $actorId, 'Sales Inquiry', 'Update', $inquiryRefno);
+
+        return $this->getInquiry($mainId, $inquiryRefno);
     }
 
     public function cancelInquiry(int $mainId, string $inquiryRefno, int $actorId = 0, bool $isMasterUser = false): bool

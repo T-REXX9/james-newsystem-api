@@ -70,6 +70,7 @@ $expected = [
     '/api/v1/sales-inquiries/{inquiryRefno}' => '$requireSalesInquiryWriteAuth',
     '/api/v1/sales-inquiries/{inquiryRefno}/confirm' => '$requireSalesInquiryConfirmAuth',
     '/api/v1/sales-inquiries/{inquiryRefno}/items' => '$requireSalesInquiryWriteAuth',
+    '/api/v1/sales-inquiries/{inquiryRefno}/no-sale-reason' => '$requireSalesInquiryWriteAuth',
     '/api/v1/sales-inquiry-items/{itemId}' => '$requireSalesInquiryWriteAuth',
     '/api/v1/sales-returns/{refno}' => '$requireActionAuth',
 ];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\SalesInquiryNoSaleReasonStore;
 use PDO;
 
 final class SalesDevelopmentReportRepository
@@ -79,9 +80,22 @@ SQL;
         $stmt->bindValue('limit', $perPage, PDO::PARAM_INT);
         $stmt->bindValue('offset', $offset, PDO::PARAM_INT);
         $stmt->execute();
+        $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        // Case 183: show why each inquiry did not push through.
+        $reasons = (new SalesInquiryNoSaleReasonStore($this->db))->mapForRefnos(
+            $mainId,
+            array_map(static fn (array $row): string => (string) ($row['inquiry_id'] ?? ''), $items)
+        );
+        foreach ($items as &$row) {
+            $reason = $reasons[(string) ($row['inquiry_id'] ?? '')] ?? null;
+            $row['no_sale_reason'] = $reason['reason'] ?? '';
+            $row['no_sale_reason_note'] = $reason['note'] ?? '';
+        }
+        unset($row);
 
         return [
-            'items' => $stmt->fetchAll(PDO::FETCH_ASSOC),
+            'items' => $items,
             'meta' => [
                 'page' => $page,
                 'per_page' => $perPage,
