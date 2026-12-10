@@ -46,6 +46,21 @@ final class SalesReturnController
         );
     }
 
+    /** Case 189: incident reports the selected customer can still use for a sales return. */
+    public function incidentReports(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = (int) ($query['main_id'] ?? 0);
+        if ($mainId <= 0) {
+            throw new HttpException(422, 'main_id is required');
+        }
+
+        return $this->repo->pendingIncidentReports(
+            $mainId,
+            trim((string) ($query['customer_id'] ?? '')),
+            trim((string) ($query['refno'] ?? ''))
+        );
+    }
+
     public function show(array $params = [], array $query = [], array $body = []): array
     {
         $mainId = (int) ($query['main_id'] ?? 0);
@@ -117,7 +132,7 @@ final class SalesReturnController
         }
 
         try {
-            return $this->repo->update($mainId, $refno, $body);
+            return $this->repo->update($mainId, $refno, $body, (int) ($body['user_id'] ?? 0));
         } catch (RuntimeException $e) {
             throw new HttpException(422, $e->getMessage());
         }

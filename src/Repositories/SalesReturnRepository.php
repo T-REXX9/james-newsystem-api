@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
+use App\Support\SalesReturnIncidentLinkStore;
 use PDO;
 use RuntimeException;
 
@@ -349,9 +350,19 @@ SQL;
     public function create(int $mainId, int $userId, array $payload): array
     {
         $pdo = $this->db->pdo();
+        $incidentLinks = $this->incidentLinks();
+        $incidentLinks->ensureTable();
         $pdo->beginTransaction();
         try {
             $refno = $this->generateRefno();
+            // Case 189: check the incident report before a credit memo number is taken.
+            $incidentLinks->assertCanLink(
+                $pdo,
+                $mainId,
+                $refno,
+                trim((string) ($payload['customer_id'] ?? '')),
+                (string) ($payload['incident_report_id'] ?? '')
+            );
             $numbering = $this->getNextCreditMemoNumber($pdo);
             $creditNo = $numbering['credit_no'];
 
@@ -423,6 +434,9 @@ SQL);
                 'ltax_type' => $taxType,
             ]);
 
+            // Case 189: every sales return must reference the customer's incident report.
+            $incidentLinks->link($pdo, $mainId, $refno, $customerId, (string) ($payload['incident_report_id'] ?? ''), $userId);
+
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Return Entry', 'Create Sales Return Entry', $refno);
             return $this->show($mainId, $refno) ?? ['lrefno' => $refno, 'lcredit_no' => $creditNo];
@@ -436,9 +450,19 @@ SQL);
     // Update
     // -----------------------------------------------------------------------
 
-    public function update(int $mainId, string $refno, array $payload): array
+    public function update(int $mainId, string $refno, array $payload, int $userId = 0): array
     {
-        $this->ensurePendingStatus($mainId, $refno);
+        $current = $this->ensurePendingStatus($mainId, $refno);
+
+        // Case 189: an empty value keeps the current link (older returns have none yet).
+        if (trim((string) ($payload['incident_report_id'] ?? '')) !== '') {
+            $customerId = array_key_exists('customer_id', $payload)
+                ? trim((string) $payload['customer_id'])
+                : trim((string) ($current['lcustomer'] ?? ''));
+            $incidentLinks = $this->incidentLinks();
+            $incidentLinks->ensureTable();
+            $incidentLinks->link($this->db->pdo(), $mainId, $refno, $customerId, (string) $payload['incident_report_id'], $userId);
+        }
 
         $sets = [];
         $params = ['refno' => $refno, 'main_id' => $mainId];
@@ -761,6 +785,8 @@ SQL);
     public function delete(int $mainId, string $refno): bool
     {
         $pdo = $this->db->pdo();
+        $incidentLinks = $this->incidentLinks();
+        $incidentLinks->ensureTable();
         $pdo->exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
         $pdo->beginTransaction();
         try {
@@ -804,6 +830,9 @@ SQL);
                 throw new RuntimeException('Credit memo could not be deleted');
             }
 
+            // Free the incident report so another sales return can use it.
+            $incidentLinks->unlink($pdo, $mainId, $refno);
+
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
@@ -819,6 +848,8 @@ SQL);
     public function post(int $mainId, int $userId, string $refno): array
     {
         $pdo = $this->db->pdo();
+        $incidentLinks = $this->incidentLinks();
+        $incidentLinks->ensureTable();
         $pdo->beginTransaction();
         try {
             // 1. Load CM header
@@ -835,6 +866,8 @@ SQL);
             if (strtolower(trim((string) ($cm['lstatus'] ?? ''))) === 'posted') {
                 throw new RuntimeException('Credit memo is already posted');
             }
+            // Case 189: all issues must be reported in an incident report first.
+            $incidentLinks->assertLinkedForPosting($pdo, $mainId, $refno, trim((string) ($cm['lcustomer'] ?? '')));
 
             $sourceType = strtoupper(trim((string) ($cm['ltype'] ?? ''))) === 'OR' ? 'OR' : 'INVOICE';
             $sourceRefno = trim((string) ($cm['linvoice_refno'] ?? ''));
@@ -1185,8 +1218,26 @@ SQL;
         $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
         $stmt->execute();
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return null;
+        }
 
-        return $row !== false ? $row : null;
+        $link = $this->incidentLinks()->findForRefno($mainId, $refno);
+        $row['incident_report_id'] = $link['incident_report_id'] ?? '';
+        $row['incident_report_number'] = $link['ir_number'] ?? '';
+
+        return $row;
+    }
+
+    /** Case 189: incident reports of a customer that can still be used for a sales return. */
+    public function pendingIncidentReports(int $mainId, string $customerId, string $currentRefno = ''): array
+    {
+        return $this->incidentLinks()->pendingForCustomer($mainId, $customerId, $currentRefno);
+    }
+
+    private function incidentLinks(): SalesReturnIncidentLinkStore
+    {
+        return new SalesReturnIncidentLinkStore($this->db);
     }
 
     public function items(int $mainId, string $refno): array

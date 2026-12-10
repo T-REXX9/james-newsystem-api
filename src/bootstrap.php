@@ -1271,6 +1271,7 @@ function app_router(): Router
     $router->get('/api/v1/sales-development-report/summary', $requireViewAuth([$salesDevelopmentReportController, 'summary'], 'Sales Development Report'));
     $router->get('/api/v1/sales-returns', $requireViewAuth([$salesReturnController, 'list'], 'Sales Return'));
     $router->get('/api/v1/sales-returns/source-documents', $requireViewAuth([$salesReturnController, 'sourceDocuments'], 'Sales Return'));
+    $router->get('/api/v1/sales-returns/incident-reports', $requireViewAuth([$salesReturnController, 'incidentReports'], 'Sales Return'));
     $router->post('/api/v1/sales-returns', $requireActionAuthGuardingDates([$salesReturnController, 'create'], 'Sales Return', 'add', ['date']));
     $router->get('/api/v1/sales-returns/{refno}', $requireViewAuth([$salesReturnController, 'show'], 'Sales Return'));
     $router->patch('/api/v1/sales-returns/{refno}', $requireActionAuthGuardingDates([$salesReturnController, 'update'], 'Sales Return', 'edit', ['date']));
