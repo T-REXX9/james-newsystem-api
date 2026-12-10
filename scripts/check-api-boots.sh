@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Boots a commit of this API in a temp folder and requires /api/v1/health to answer.
 # Catches bootstrap errors that `php -l` and unit tests miss (e.g. routes registered
-# after `return $router;`, which took production down on 2026-12-10).
+# after `return $router;`, which took production down on 2026-12-10), and routes
+# that never register because they sit inside another route's handler (case 59 404).
 #
 # Usage: scripts/check-api-boots.sh [commit]   (default HEAD)
 # Installed as .git/hooks/pre-push so every push of a commit runs it.
@@ -34,6 +35,11 @@ while IFS= read -r -d '' file; do
 done < <(find "$work/src" "$work/public" "$work/scripts" -name '*.php' -print0)
 if [[ "$bad" != "0" ]]; then
   echo "BLOCKED: PHP syntax errors in $commit" >&2
+  exit 1
+fi
+
+if ! php "$repo/scripts/check-routes-registered.php" "$work"; then
+  echo "BLOCKED: $commit has routes that never register (see above)." >&2
   exit 1
 fi
 
