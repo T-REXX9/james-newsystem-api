@@ -31,7 +31,7 @@ SELECT
     COALESCE(NULLIF(TRIM(p.lstatus), ''), '') AS status
 FROM tblpatient p
 WHERE p.lmain_id = :main_id
-  AND COALESCE(p.lstatus, 0) = 1
+  AND COALESCE(p.lstatus, 0) IN (0, 1)
   AND COALESCE(p.ldeleted, 0) = 0
   AND {$customerOnly}
 SQL;
@@ -44,7 +44,7 @@ SELECT
     COALESCE(NULLIF(TRIM(p.lcompany), ''), '') AS company,
     COALESCE(NULLIF(TRIM(p.lstatus), ''), '') AS status
 FROM tblpatient p
-WHERE COALESCE(p.lstatus, 0) = 1
+WHERE COALESCE(p.lstatus, 0) IN (0, 1)
   AND COALESCE(p.ldeleted, 0) = 0
   AND {$customerOnly}
 SQL;

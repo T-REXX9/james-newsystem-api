@@ -92,7 +92,8 @@ $pdo->exec("UPDATE tbldelivery_receipt_items SET litemcode = 'P-1', lpartno = 'P
 
 $repo = new SalesReportRepository($db);
 $customers = $repo->listCustomers(1);
-sales_report_expect(count($customers) === 3, 'customer list includes every active legacy customer without a report-page cap');
+// Status 0 is the auto-set Inactive (3 months without a purchase), still reportable.
+sales_report_expect(count($customers) === 4, 'customer list includes every active and inactive legacy customer without a report-page cap');
 
 $report = $repo->getSalesReport(1, 'custom', '2026-09-10', '2026-09-11', 'All');
 $transactionCount = count($report['transactions']);
