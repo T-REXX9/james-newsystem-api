@@ -1076,6 +1076,7 @@ function app_router(): Router
     $router->get('/api/v1/internal-chat/stream', [$internalChatController, 'stream']);
     $router->get('/api/v1/notifications', $requireBearerAuth([$notificationsController, 'list']));
     $router->get('/api/v1/notifications/unread-count', $requireBearerAuth([$notificationsController, 'unreadCount']));
+    $router->get('/api/v1/notifications/job-types', $requireBearerAuth([$notificationsController, 'jobTypes']));
     $router->post('/api/v1/notifications', $requireBearerAuth([$notificationsController, 'create']));
     $router->patch('/api/v1/notifications/{id}/read', $requireBearerAuth([$notificationsController, 'markAsRead']));
     $router->post('/api/v1/notifications/mark-all-read', $requireBearerAuth([$notificationsController, 'markAllAsRead']));

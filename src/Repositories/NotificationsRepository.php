@@ -12,6 +12,10 @@ final class NotificationsRepository
     private const DEFAULT_MAX_AGE_DAYS = 10;
     private const INVENTORY_SCAN_REFERENCE_BATCH_SIZE = 500;
     private const LEGACY_METADATA_MAX_BYTES = 225;
+    // Mirrors normalizeNotification(): metadata "e" (default 'system') and metadata "c" over ltype.
+    // tblnotifications is latin1, so convert before mixing with JSON (utf8mb4) results on MySQL 8.0.
+    private const JOB_TYPE_SQL = "COALESCE(NULLIF(CASE WHEN JSON_VALID(linv_session) THEN JSON_UNQUOTE(JSON_EXTRACT(linv_session, '$.e')) END, ''), 'system')";
+    private const CATEGORY_SQL = "(CASE WHEN LOWER(COALESCE(NULLIF(CASE WHEN JSON_VALID(linv_session) THEN JSON_UNQUOTE(JSON_EXTRACT(linv_session, '$.c')) END, ''), NULLIF(CONVERT(ltype USING utf8mb4), ''), 'notification')) = 'alert' THEN 'alert' ELSE 'notification' END)";
     private const LEGACY_METADATA_VALUE_LIMITS = [
         'e' => 24,
         'i' => 64,
@@ -32,9 +36,16 @@ final class NotificationsRepository
     {
     }
 
-    public function listByUser(string $userId, int $limit = 50, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): array
+    public function listByUser(
+        string $userId,
+        int $limit = 50,
+        ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS,
+        array $jobTypes = [],
+        ?string $category = null
+    ): array
     {
         $cutoff = $this->resolveCutoffDate($maxAgeDays);
+        $filterParams = [];
         $sql = 'SELECT *
                 FROM tblnotifications
                 WHERE luserid = :user_id
@@ -43,6 +54,8 @@ final class NotificationsRepository
         if ($cutoff !== null) {
             $sql .= ' AND (ldatetime IS NULL OR ldatetime >= :cutoff)';
         }
+
+        $sql .= $this->buildJobTypeFilterSql($jobTypes, $category, $filterParams);
 
         $sql .= '
              ORDER BY
@@ -56,10 +69,88 @@ final class NotificationsRepository
         if ($cutoff !== null) {
             $stmt->bindValue(':cutoff', $cutoff, PDO::PARAM_STR);
         }
+        foreach ($filterParams as $name => $value) {
+            $stmt->bindValue($name, $value, PDO::PARAM_STR);
+        }
         $stmt->bindValue(':limit', max(1, min(500, $limit)), PDO::PARAM_INT);
         $stmt->execute();
 
         return array_map(fn (array $row): array => $this->normalizeNotification($row), $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
+     * Per job type (entity type) totals for the notification bell, so users can
+     * jump straight to e.g. Sales Inquiry or Daily Collection Entry (case 70).
+     *
+     * @return list<array{category: string, job_type: string, total: int, unread: int, latest_at: string}>
+     */
+    public function jobTypeSummary(string $userId, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): array
+    {
+        $cutoff = $this->resolveCutoffDate($maxAgeDays);
+        $sql = 'SELECT
+                    ' . self::CATEGORY_SQL . ' AS category,
+                    ' . self::JOB_TYPE_SQL . ' AS job_type,
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN lstatus = 1 THEN 1 ELSE 0 END) AS unread,
+                    MAX(ldatetime) AS latest_at
+                FROM tblnotifications
+                WHERE luserid = :user_id
+                  AND (lstatus IS NULL OR lstatus != -1)';
+
+        if ($cutoff !== null) {
+            $sql .= ' AND (ldatetime IS NULL OR ldatetime >= :cutoff)';
+        }
+
+        $sql .= ' GROUP BY category, job_type';
+
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->bindValue(':user_id', $userId, PDO::PARAM_STR);
+        if ($cutoff !== null) {
+            $stmt->bindValue(':cutoff', $cutoff, PDO::PARAM_STR);
+        }
+        $stmt->execute();
+
+        $rows = array_map(fn (array $row): array => [
+            'category' => (string) ($row['category'] ?? 'notification'),
+            'job_type' => (string) ($row['job_type'] ?? 'system'),
+            'total' => (int) ($row['total'] ?? 0),
+            'unread' => (int) ($row['unread'] ?? 0),
+            'latest_at' => $this->normalizeTimestamp($row['latest_at'] ?? null),
+        ], $stmt->fetchAll(PDO::FETCH_ASSOC));
+
+        usort($rows, static fn (array $a, array $b): int => [$b['unread'], $b['latest_at']] <=> [$a['unread'], $a['latest_at']]);
+
+        return $rows;
+    }
+
+    /**
+     * SQL filter on job type (metadata "e") and bell tab (Notifications/Alerts).
+     * Stored entity types are cut to the legacy column limit, so compare the same prefix.
+     */
+    private function buildJobTypeFilterSql(array $jobTypes, ?string $category, array &$params): string
+    {
+        $sql = '';
+        $category = strtolower(trim((string) $category));
+        if ($category === 'alert' || $category === 'notification') {
+            $sql .= ' AND ' . self::CATEGORY_SQL . ' = :filter_category';
+            $params[':filter_category'] = $category;
+        }
+
+        $placeholders = [];
+        foreach (array_values(array_unique(array_filter(array_map(
+            static fn (mixed $type): string => substr(trim((string) $type), 0, self::LEGACY_METADATA_VALUE_LIMITS['e']),
+            $jobTypes
+        ), static fn (string $type): bool => $type !== ''))) as $index => $type) {
+            $name = ':filter_job_type_' . $index;
+            $placeholders[] = $name;
+            $params[$name] = $type;
+        }
+
+        if ($placeholders !== []) {
+            $sql .= ' AND ' . self::JOB_TYPE_SQL . ' IN (' . implode(', ', $placeholders) . ')';
+        }
+
+        return $sql;
     }
 
     public function getUnreadCount(string $userId, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): int
@@ -163,10 +254,13 @@ final class NotificationsRepository
         return $stmt->rowCount() > 0;
     }
 
-    public function markAllAsRead(string $userId): bool
+    public function markAllAsRead(string $userId, array $jobTypes = [], ?string $category = null): bool
     {
-        $stmt = $this->db->pdo()->prepare('UPDATE tblnotifications SET lstatus = 0 WHERE luserid = :user_id AND lstatus = 1');
-        $stmt->execute([':user_id' => $userId]);
+        $params = [':user_id' => $userId];
+        $sql = 'UPDATE tblnotifications SET lstatus = 0 WHERE luserid = :user_id AND lstatus = 1'
+            . $this->buildJobTypeFilterSql($jobTypes, $category, $params);
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->execute($params);
 
         return true;
     }

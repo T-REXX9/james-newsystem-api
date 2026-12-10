@@ -25,7 +25,25 @@ final class NotificationsController
         $limit = max(1, min(500, (int) ($query['limit'] ?? 50)));
         $maxAgeDays = $this->resolveMaxAgeDays($query['max_age_days'] ?? null);
         return [
-            'data' => $this->repo->listByUser($userId, $limit, $maxAgeDays),
+            'data' => $this->repo->listByUser(
+                $userId,
+                $limit,
+                $maxAgeDays,
+                $this->parseJobTypes($query['job_type'] ?? null),
+                $this->parseCategory($query['category'] ?? null)
+            ),
+        ];
+    }
+
+    public function jobTypes(array $params = [], array $query = [], array $body = []): array
+    {
+        $userId = trim((string) ($query['user_id'] ?? ''));
+        if ($userId === '') {
+            throw new HttpException(422, 'user_id is required');
+        }
+
+        return [
+            'data' => $this->repo->jobTypeSummary($userId, $this->resolveMaxAgeDays($query['max_age_days'] ?? null)),
         ];
     }
 
@@ -82,8 +100,33 @@ final class NotificationsController
             throw new HttpException(422, 'user_id is required');
         }
 
-        $this->repo->markAllAsRead($userId);
+        $this->repo->markAllAsRead(
+            $userId,
+            $this->parseJobTypes($body['job_type'] ?? $query['job_type'] ?? null),
+            $this->parseCategory($body['category'] ?? $query['category'] ?? null)
+        );
         return ['success' => true];
+    }
+
+    /** @return list<string> */
+    private function parseJobTypes(mixed $value): array
+    {
+        $values = is_array($value) ? $value : explode(',', (string) ($value ?? ''));
+        $types = [];
+        foreach ($values as $type) {
+            $type = trim((string) $type);
+            if ($type !== '' && preg_match('/^[a-z0-9_]{1,64}$/', $type) === 1) {
+                $types[] = $type;
+            }
+        }
+
+        return array_slice(array_values(array_unique($types)), 0, 20);
+    }
+
+    private function parseCategory(mixed $value): ?string
+    {
+        $category = strtolower(trim((string) ($value ?? '')));
+        return in_array($category, ['alert', 'notification'], true) ? $category : null;
     }
 
     public function markByEntityRead(array $params = [], array $query = [], array $body = []): array
