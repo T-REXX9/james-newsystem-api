@@ -1096,6 +1096,8 @@ function app_router(): Router
     $router->post('/api/v1/daily-call-monitoring/sales-report-attachments/upload', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'uploadSalesReportAttachment']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/sales-report-attachments/{filename}', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'downloadSalesReportAttachment']));
     $router->get('/api/v1/daily-call-monitoring/sales-report-unread-counts', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'salesReportUnreadCounts']));
+    $router->patch('/api/v1/daily-call-monitoring/sales-report-conversations/read-all', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markAllSalesReportConversationsRead']));
+    $router->get('/api/v1/daily-call-monitoring/sales-report-unread-summary', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'salesReportUnreadSummary']));
     $router->get('/api/v1/daily-call-monitoring/sales-report-submissions', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'dailySubmittedSalesReports']));
     $router->post('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/messages', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'createCallReportReply']));
     $router->patch('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/read', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markCallReportThreadRead']));

@@ -444,6 +444,57 @@ final class CallReportRepository
         ]);
     }
 
+    /**
+     * Bulk form of markContactConversationRead for "Mark all read". Callers
+     * must pass only contacts the viewer is allowed to see.
+     *
+     * @param list<string> $contactIds
+     */
+    public function markContactsConversationRead(int $mainId, array $contactIds, int $userId): int
+    {
+        $ids = array_values(array_unique(array_filter(array_map(
+            static fn ($contactId): string => trim((string) $contactId),
+            $contactIds
+        ))));
+        if ($ids === []) {
+            return 0;
+        }
+
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $values = implode(',', array_fill(0, count($chunk), '(?, ?, ?, NOW())'));
+                $params = [];
+                foreach ($chunk as $contactId) {
+                    array_push($params, $mainId, $contactId, $userId);
+                }
+                $pdo->prepare(
+                    "INSERT INTO call_report_contact_read_states (main_id, contact_id, user_id, last_read_at)
+                     VALUES $values
+                     ON DUPLICATE KEY UPDATE last_read_at = NOW()"
+                )->execute($params);
+
+                $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+                $pdo->prepare(
+                    "INSERT INTO call_report_read_states (thread_id, user_id, last_read_at)
+                     SELECT t.id, ?, NOW()
+                     FROM call_report_threads t
+                     WHERE t.main_id = ? AND t.contact_id IN ($placeholders)
+                     ON DUPLICATE KEY UPDATE last_read_at = NOW()"
+                )->execute(array_merge([$userId, $mainId], $chunk));
+            }
+            $pdo->commit();
+        } catch (\Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $error;
+        }
+
+        return count($ids);
+    }
+
     public function markContactConversationRead(int $mainId, string $contactId, int $userId): bool
     {
         $stmt = $this->db->pdo()->prepare(
@@ -819,9 +870,39 @@ final class CallReportRepository
             return [];
         }
 
-        $ids = array_keys($normalized);
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $params = array_merge([$viewerUserId, $mainId], $ids, [$viewerUserId]);
+        return $this->countUnread($mainId, $viewerUserId, array_keys($normalized), $normalized);
+    }
+
+    /**
+     * Unread Call Report counts for every contact in the account that has
+     * unread activity for this viewer. Callers must scope the result to the
+     * contacts the viewer is allowed to see.
+     *
+     * @return array<string, int> contact_id => unread count (only > 0)
+     */
+    public function getAllUnreadCountsForViewer(int $mainId, int $viewerUserId): array
+    {
+        return array_filter(
+            $this->countUnread($mainId, $viewerUserId, null, []),
+            static fn (int $count): bool => $count > 0
+        );
+    }
+
+    /**
+     * @param list<string>|null $ids null = every contact in the account
+     * @param array<string, int> $normalized
+     * @return array<string, int>
+     */
+    private function countUnread(int $mainId, int $viewerUserId, ?array $ids, array $normalized): array
+    {
+        $contactFilter = '';
+        $params = [$viewerUserId, $mainId];
+        if ($ids !== null) {
+            $contactFilter = 'AND t.contact_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
+            $params = array_merge($params, $ids);
+        }
+        $params[] = $viewerUserId;
+        $restrictToKnown = $ids !== null;
 
         $messageSql = "SELECT t.contact_id AS contact_id, COUNT(m.id) AS unread_count
 FROM call_report_messages m
@@ -829,7 +910,7 @@ INNER JOIN call_report_threads t ON t.id = m.thread_id
 LEFT JOIN call_report_contact_read_states r
   ON r.main_id = t.main_id AND r.contact_id = t.contact_id AND r.user_id = ?
 WHERE t.main_id = ?
-  AND t.contact_id IN ($placeholders)
+  $contactFilter
   AND t.report_deleted_at IS NULL
   AND m.deleted_at IS NULL
   AND m.sender_user_id <> ?
@@ -840,8 +921,8 @@ GROUP BY t.contact_id";
             $stmt->execute($params);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
                 $contactId = (string) ($row['contact_id'] ?? '');
-                if ($contactId !== '' && array_key_exists($contactId, $normalized)) {
-                    $normalized[$contactId] += (int) ($row['unread_count'] ?? 0);
+                if ($contactId !== '' && (!$restrictToKnown || array_key_exists($contactId, $normalized))) {
+                    $normalized[$contactId] = ($normalized[$contactId] ?? 0) + (int) ($row['unread_count'] ?? 0);
                 }
             }
         } catch (\Throwable) {
@@ -852,7 +933,7 @@ FROM call_report_threads t
 LEFT JOIN call_report_contact_read_states r
   ON r.main_id = t.main_id AND r.contact_id = t.contact_id AND r.user_id = ?
 WHERE t.main_id = ?
-  AND t.contact_id IN ($placeholders)
+  $contactFilter
   AND t.report_deleted_at IS NULL
   AND TRIM(COALESCE(t.report_body, '')) <> ''
   AND t.agent_user_id <> ?
@@ -863,8 +944,8 @@ GROUP BY t.contact_id";
             $stmt->execute($params);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
                 $contactId = (string) ($row['contact_id'] ?? '');
-                if ($contactId !== '' && array_key_exists($contactId, $normalized)) {
-                    $normalized[$contactId] += (int) ($row['unread_count'] ?? 0);
+                if ($contactId !== '' && (!$restrictToKnown || array_key_exists($contactId, $normalized))) {
+                    $normalized[$contactId] = ($normalized[$contactId] ?? 0) + (int) ($row['unread_count'] ?? 0);
                 }
             }
         } catch (\Throwable) {

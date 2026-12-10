@@ -1884,6 +1884,61 @@ SQL);
         }
     }
 
+    /**
+     * Batch form of assertCustomerViewAccess: keep only the contacts this
+     * viewer may see (all of them for master / team-wide viewers).
+     *
+     * @param list<string> $contactIds
+     * @return list<string>
+     */
+    public function filterViewableContactIds(int $mainId, array $contactIds, int $viewerUserId): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(
+            static fn ($contactId): string => trim((string) $contactId),
+            $contactIds
+        ))));
+        if ($ids === []) {
+            return [];
+        }
+
+        $assignmentId = $this->resolveViewerAssignmentId($mainId, $viewerUserId);
+        if ($assignmentId === null) {
+            return $ids;
+        }
+        if ($assignmentId <= 0) {
+            return [];
+        }
+
+        $viewable = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $statement = $this->db->pdo()->prepare(
+                "SELECT lsessionid FROM tblpatient
+                 WHERE lmain_id = ?
+                   AND lsessionid IN ($placeholders)
+                   AND COALESCE(ldeleted, 0) = 0
+                   AND (
+                        CAST(COALESCE(lsales_person, 0) AS SIGNED) = ?
+                        OR (
+                            CAST(COALESCE(lsales_team, 0) AS SIGNED) > 0
+                            AND CAST(COALESCE(lsales_team, 0) AS SIGNED) = (
+                                SELECT CAST(COALESCE(lteam, 0) AS SIGNED)
+                                FROM tblaccount
+                                WHERE lid = ?
+                                LIMIT 1
+                            )
+                        )
+                   )"
+            );
+            $statement->execute(array_merge([$mainId], $chunk, [$assignmentId, $assignmentId]));
+            foreach ($statement->fetchAll(PDO::FETCH_COLUMN) ?: [] as $contactId) {
+                $viewable[] = (string) $contactId;
+            }
+        }
+
+        return $viewable;
+    }
+
     public function assertCustomerCanBeContacted(int $mainId, string $contactId): void
     {
         $statement = $this->db->pdo()->prepare(

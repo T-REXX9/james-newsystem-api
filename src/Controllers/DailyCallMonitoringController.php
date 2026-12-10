@@ -976,6 +976,58 @@ final class DailyCallMonitoringController
         ];
     }
 
+    /**
+     * Every unread Call Report count for the signed-in viewer, limited to the
+     * customers they may see. Used by the Daily Call master list badge.
+     */
+    public function salesReportUnreadSummary(array $params = [], array $query = [], array $body = []): array
+    {
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $viewerUserId = (int) ($claims['sub'] ?? 0);
+        $mainId = (int) ($query['main_id'] ?? $body['main_id'] ?? 0);
+        if ($viewerUserId <= 0 || $mainId <= 0) {
+            throw new HttpException(422, 'main_id and authenticated account are required');
+        }
+        if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+
+        $counts = $this->callReportRepo->getAllUnreadCountsForViewer($mainId, $viewerUserId);
+        $viewable = array_flip($this->repo->filterViewableContactIds($mainId, array_keys($counts), $viewerUserId));
+        $result = [];
+        foreach ($counts as $contactId => $count) {
+            if (isset($viewable[(string) $contactId])) {
+                $result[(string) $contactId] = $count;
+            }
+        }
+
+        return [
+            'counts' => $result,
+            'total_contacts' => count($result),
+        ];
+    }
+
+    /**
+     * "Mark all read": clear every unread Call Report the viewer can see.
+     */
+    public function markAllSalesReportConversationsRead(array $params = [], array $query = [], array $body = []): array
+    {
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $viewerUserId = (int) ($claims['sub'] ?? 0);
+        $mainId = (int) ($body['main_id'] ?? $query['main_id'] ?? 0);
+        if ($viewerUserId <= 0 || $mainId <= 0) {
+            throw new HttpException(422, 'main_id and authenticated account are required');
+        }
+        if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+
+        $unread = array_map('strval', array_keys($this->callReportRepo->getAllUnreadCountsForViewer($mainId, $viewerUserId)));
+        $viewable = $this->repo->filterViewableContactIds($mainId, $unread, $viewerUserId);
+
+        return ['marked' => $this->callReportRepo->markContactsConversationRead($mainId, $viewable, $viewerUserId)];
+    }
+
     public function dailySubmittedSalesReports(array $params = [], array $query = [], array $body = []): array
     {
         $claims = (array) ($body['__auth_claims'] ?? []);
