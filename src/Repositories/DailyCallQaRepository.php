@@ -233,21 +233,21 @@ final class DailyCallQaRepository
 SELECT a.lid AS user_id,
        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(a.lfname), ''), NULLIF(TRIM(a.llname), ''))), ''), 'Unnamed staff') AS name
 FROM tblaccount a
-JOIN tblusertype account_type
-  ON account_type.lid = a.ltype
- AND LOWER(TRIM(COALESCE(account_type.ltype_name, ''))) IN ('sales agent', 'sales person', 'salesperson')
 WHERE a.lmother_id = :main_id
+  AND a.lid <> :staff_owner_id
   AND COALESCE(a.lstatus, 0) = 1
+  AND COALESCE(a.larchieve, 0) = 0
 UNION
 SELECT a.lid AS user_id,
        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(a.lfname), ''), NULLIF(TRIM(a.llname), ''))), ''), 'Unnamed staff') AS name
 FROM daily_call_qa_reads r
-JOIN tblaccount a ON a.lid = r.user_id AND COALESCE(a.lstatus, 0) = 1
+JOIN tblaccount a ON a.lid = r.user_id AND COALESCE(a.lstatus, 0) = 1 AND COALESCE(a.larchieve, 0) = 0
 WHERE r.main_id = :reads_main_id
   AND a.lid <> :owner_id
 SQL);
+        // Every active staff account can take the Q&A, so list all of them (not just sales agents).
         // The owner writes the playbook, so their own read marks are not staff progress.
-        $staffStmt->execute(['main_id' => $mainId, 'reads_main_id' => $mainId, 'owner_id' => $mainId]);
+        $staffStmt->execute(['main_id' => $mainId, 'staff_owner_id' => $mainId, 'reads_main_id' => $mainId, 'owner_id' => $mainId]);
         $staff = [];
         foreach ($staffStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $userId = (int) $row['user_id'];
