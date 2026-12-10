@@ -813,7 +813,11 @@ SQL;
         return $customer;
     }
 
-    public function createCustomer(int $mainId, int $userId, array $payload): array
+    /**
+     * @param bool $masterApprovedDuplicate True only when a Master User approves a
+     *        duplicate-prospect request; lets an identical company name through.
+     */
+    public function createCustomer(int $mainId, int $userId, array $payload, bool $masterApprovedDuplicate = false): array
     {
         if (array_key_exists('sales_person_id', $payload)) {
             $payload['sales_person_id'] = $this->normalizeSalesPersonIdForAssignment($mainId, $payload['sales_person_id']);
@@ -842,7 +846,14 @@ SQL;
             $this->assertUniqueCustomerIdentity($mainId, $company, (string) ($payload['tin'] ?? ''));
             throw new RuntimeException('A matching or similar customer already exists. Review the matches and provide a reason to continue.');
         }
-        $this->assertUniqueCustomerIdentity($mainId, $company, (string) ($payload['tin'] ?? ''), '', $overrideConfirmed && $overrideReason !== '');
+        $this->assertUniqueCustomerIdentity(
+            $mainId,
+            $company,
+            (string) ($payload['tin'] ?? ''),
+            '',
+            $overrideConfirmed && $overrideReason !== '',
+            $masterApprovedDuplicate && $overrideConfirmed && $overrideReason !== ''
+        );
         $this->assertCustomerPhoneLengths($payload);
 
         $sessionId = trim((string) ($payload['session_id'] ?? ''));
@@ -1243,7 +1254,8 @@ SQL;
 
     /**
      * Customer pairs that are likely the same business: same or similar
-     * company name, same TIN, or same phone. Unlike the duplicate groups,
+     * company name, same TIN, same phone, same street address, or same
+     * contact person. Unlike the duplicate groups,
      * pairs are not chained together, so each one can be reviewed and merged.
      *
      * @return array<int, array{session_ids: array{0: string, 1: string}, matched_fields: array<int, string>}>
@@ -1252,13 +1264,15 @@ SQL;
     {
         $stmt = $this->db->pdo()->prepare(
             "SELECT p.lsessionid AS session_id, TRIM(COALESCE(p.lcompany, '')) AS company,
-                    COALESCE(p.ltin, '') AS tin, COALESCE(p.lphone, '') AS phone, COALESCE(p.lmobile, '') AS mobile
+                    COALESCE(p.ltin, '') AS tin, COALESCE(p.lphone, '') AS phone, COALESCE(p.lmobile, '') AS mobile,
+                    COALESCE(p.laddress, '') AS address
              FROM tblpatient p
              WHERE p.lmain_id = :main_id AND COALESCE(p.ldeleted, 0) = 0
              ORDER BY p.lcompany ASC, p.lsessionid ASC"
         );
         $stmt->execute(['main_id' => $mainId]);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $contactPeople = $this->allContactPersonNames($mainId);
 
         $pairs = [];
         $add = static function (int $left, int $right, string $field) use (&$pairs): void {
@@ -1288,7 +1302,21 @@ SQL;
         $longCores = [];
         $tins = [];
         $phones = [];
+        $addresses = [];
+        $people = [];
         foreach ($rows as $index => $row) {
+            // A town alone ("City of Tabuk, Kalinga") is not evidence: the
+            // address needs a number or a street / barangay detail.
+            $address = $this->normalizeIdentityText((string) $row['address']);
+            if (strlen($address) >= 12 && preg_match(
+                '/\d|\b(st|street|road|rd|ave|avenue|highway|hiway|hi-way|blvd|purok|brgy|bgy|barangay|sitio|blk|block|lot|zone|subd|village)\b/i',
+                (string) $row['address']
+            ) === 1) {
+                $addresses[$address][] = $index;
+            }
+            foreach ($contactPeople[(string) $row['session_id']] ?? [] as $person) {
+                $people[$person][] = $index;
+            }
             $company = strtolower(trim((string) $row['company']));
             if ($company !== '') {
                 $exact[$company][] = $index;
@@ -1357,6 +1385,8 @@ SQL;
         }
         $addBuckets($tins, 'tin');
         $addBuckets($phones, 'phone');
+        $addBuckets(array_map(static fn (array $members): array => array_values(array_unique($members)), $people), 'contact_person');
+        $addBuckets($addresses, 'address');
 
         $result = [];
         foreach ($pairs as [$left, $right, $fields]) {
@@ -1385,6 +1415,40 @@ SQL;
      * @param array<int, string> $sessionIds
      * @return array<string, string> Map of session_id -> full_name
      */
+    /**
+     * Every contact person's normalized full name, by customer. Names with no
+     * surname-length detail or generic titles ("Owner", "Manager") are skipped.
+     *
+     * @return array<string, array<int, string>>
+     */
+    private function allContactPersonNames(int $mainId): array
+    {
+        try {
+            $stmt = $this->db->pdo()->prepare(
+                "SELECT cp.lrefno AS session_id,
+                        TRIM(CONCAT_WS(' ', COALESCE(cp.lfname, ''), COALESCE(cp.llname, ''))) AS full_name
+                 FROM tblcontact_person cp
+                 WHERE cp.lmainid = :main_id"
+            );
+            $stmt->execute(['main_id' => $mainId]);
+        } catch (\Throwable) {
+            return [];
+        }
+        $generic = ['owner', 'manager', 'purchasing', 'secretary', 'accounting', 'admin', 'none', 'na', 'sir', 'maam', 'madam'];
+        $result = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $name = $this->normalizeIdentityText((string) $row['full_name']);
+            if (strlen($name) < 6 || in_array($name, $generic, true)) {
+                continue;
+            }
+            $sessionId = trim((string) $row['session_id']);
+            if ($sessionId !== '' && !in_array($name, $result[$sessionId] ?? [], true)) {
+                $result[$sessionId][] = $name;
+            }
+        }
+        return $result;
+    }
+
     private function batchGetContactPersonNames(int $mainId, array $sessionIds): array
     {
         if ($sessionIds === []) {
@@ -2486,7 +2550,8 @@ SQL;
         string $company,
         string $tin,
         string $excludeSessionId = '',
-        bool $allowOverride = false
+        bool $allowOverride = false,
+        bool $allowExactName = false
     ): void {
         $company = trim($company);
         $tinNormalized = $this->normalizeCustomerTin($tin);
@@ -2526,8 +2591,9 @@ SQL;
         }
 
         $existingCompany = trim((string) ($row['company'] ?? ''));
-        // A reason may override a shared TIN, never an identical company name.
-        if ((int) ($row['company_matches'] ?? 0) === 1) {
+        // A reason may override a shared TIN. An identical company name needs a
+        // Master User's approval of the duplicate request; the owner decides.
+        if ((int) ($row['company_matches'] ?? 0) === 1 && !$allowExactName) {
             throw new RuntimeException(
                 'This customer is already recorded: ' . $existingCompany
                 . '. Use the existing record, or add the branch or location to the name if this is a different business.'

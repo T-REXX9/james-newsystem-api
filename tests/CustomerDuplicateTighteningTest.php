@@ -6,6 +6,7 @@ declare(strict_types=1);
  * Case 169: customer duplicate checks.
  * - Names that differ only by generic business words are flagged as similar.
  * - An identical company name cannot be overridden with a reason.
+ * - Case 54: a Master User approving the duplicate request can let it through.
  * - A shared TIN can still be overridden with a reason.
  * - The Contacts create endpoint refuses matching customers.
  *
@@ -38,7 +39,7 @@ $throws = static function (callable $action): string {
 
 $stamp = 'Zq' . random_int(100000, 999999);
 $sessionIds = [];
-$create = static function (string $company, array $extra = []) use ($customers, $mainId, &$sessionIds): array {
+$create = static function (string $company, array $extra = [], bool $masterApproved = false) use ($customers, $mainId, &$sessionIds): array {
     $sessionId = 'zztest' . bin2hex(random_bytes(6));
     $sessionIds[] = $sessionId;
     return $customers->createCustomer($mainId, 1, array_merge([
@@ -47,7 +48,7 @@ $create = static function (string $company, array $extra = []) use ($customers, 
         'debt_type' => 'Good',
         'status' => 1,
         'phone' => '0917' . random_int(1000000, 9999999),
-    ], $extra));
+    ], $extra), $masterApproved);
 };
 $similar = static fn (string $company): array => array_column(
     $customers->findSimilarCustomers($mainId, ['company' => $company]),
@@ -71,6 +72,12 @@ try {
         'duplicate_override_reason' => 'Different branch',
     ]));
     $check(str_contains($message, 'already recorded'), 'an identical company name cannot be overridden with a reason');
+
+    $message = $throws(static fn () => $create("{$stamp} diesel", [
+        'duplicate_override_confirmed' => true,
+        'duplicate_override_reason' => 'Different branch',
+    ], true));
+    $check($message === '', 'a Master User approval lets an identical company name through');
 
     $message = $throws(static fn () => $create("{$stamp} Other Name", [
         'tin' => '123456789000',

@@ -228,7 +228,7 @@ final class CustomerRequestRepository
                 if (!is_array($payload)) {
                     throw new HttpException(422, 'Invalid duplicate prospect request');
                 }
-                $created = $this->customers()->createCustomer($mainId, (int) $request['submitted_by'], $payload);
+                $created = $this->customers()->createCustomer($mainId, (int) $request['submitted_by'], $payload, true);
                 $createdContactId = (string) ($created['session_id'] ?? '');
             }
             $stmt = $pdo->prepare('UPDATE customer_requests SET status = ?, reviewed_by = ?, reviewed_at = NOW(), review_note = ?, contact_id = ? WHERE id = ? AND main_id = ?');
