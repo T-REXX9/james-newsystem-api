@@ -1005,6 +1005,8 @@ function app_router(): Router
         return $collectionController->updateHeader($params, $query, $body);
     }));
     $router->get('/api/v1/collections/{collectionRefno}/items', $requireViewAuth([$collectionController, 'items'], 'Daily Collection Entry'));
+    $router->get('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'bookmark'], 'Daily Collection Entry'));
+    $router->patch('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'setBookmark'], 'Daily Collection Entry'));
     $router->get('/api/v1/collections/{collectionRefno}/approver-logs', $requireViewAuth([$collectionController, 'approverLogs'], 'Daily Collection Entry'));
     $router->post('/api/v1/collections/{collectionRefno}/items/post', $requireActionAuth([$collectionController, 'postItems'], 'Daily Collection Entry', 'post'));
     $router->post('/api/v1/collections/{collectionRefno}/payments', $requireBearerAuthWithClaims(static function (array $params = [], array $query = [], array $body = []) use ($collectionController, $permissionMiddleware): array {
@@ -1037,8 +1039,6 @@ function app_router(): Router
 
         $body['main_id'] = $mainId;
         $query['main_id'] = (string) $mainId;
-    $router->get('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'bookmark'], 'Daily Collection Entry'));
-    $router->patch('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'setBookmark'], 'Daily Collection Entry'));
         $body['user_id'] = (int) ($claims['sub'] ?? 0);
         $permissionMiddleware->assertActionPermission($claims, 'edit', 'Daily Collection Entry');
 
