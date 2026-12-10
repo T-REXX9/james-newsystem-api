@@ -233,19 +233,35 @@ try {
     $assert(str_contains($silverLedger['rows'][1]['remarks'], '10% SILVER DISCOUNT'), 'full Silver flow displays the posted discount remark');
 
     // Case 184: an order linked only from the order side still removes the inquiry item, and an
-    // unconverted inquiry whose item the customer bought on a separate order slip is flagged.
+    // unconverted inquiry whose item the customer bought on a separate order slip is left out.
     $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-ORDER-SIDE-REF', 'linqno' => 'INQ-SDR-ORDER-SIDE', 'lcustomerid' => 'CUSTOMER', 'ldate' => '2026-12-01', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
     $insert('tblinquiry_item', ['linq_refno' => 'SDR-ORDER-SIDE-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
     $insert('tbltransaction', ['lmain_id' => 900001, 'lrefno' => 'SDR-ORDER-SIDE-SO', 'lsaleno' => 'SDR-ORDER-SIDE-SO', 'lcustomerid' => 'CUSTOMER', 'ldate' => '2026-12-01', 'lcancel' => 0, 'linquiry_refno' => 'SDR-ORDER-SIDE-REF']);
     $insert('tbltransaction_item', ['lrefno' => 'SDR-ORDER-SIDE-SO', 'litem_refno' => 'ITEM', 'linv_refno' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lcancel' => 0]);
     $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-LATER-REF', 'linqno' => 'INQ-SDR-LATER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-12-01', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
     $insert('tblinquiry_item', ['linq_refno' => 'SDR-LATER-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    // Legacy order slip lines keep the item id in linv_refno with a blank litem_refno.
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-LEGACY-REF', 'linqno' => 'INQ-SDR-LEGACY', 'lcustomerid' => 'SDR-LEGACY-BUYER', 'ldate' => '2026-12-02', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SDR-LEGACY-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    $insert('tbldelivery_receipt', ['lmain_id' => 900001, 'lrefno' => 'SDR-LEGACY-OS', 'linvoice_no' => 'SDR-LEGACY-OS', 'lcustomerid' => 'SDR-LEGACY-BUYER', 'ldate' => '2026-12-05', 'lcancel' => 0]);
+    $insert('tbldelivery_receipt_items', ['lor_refno' => 'SDR-LEGACY-OS', 'litem_refno' => '', 'linv_refno' => 'ITEM', 'lqty' => 1, 'lprice' => 100]);
+    // Bought before the inquiry only: still a lead.
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-BEFORE-REF', 'linqno' => 'INQ-SDR-BEFORE', 'lcustomerid' => 'SDR-BEFORE-BUYER', 'ldate' => '2026-12-06', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SDR-BEFORE-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    $insert('tbldelivery_receipt', ['lmain_id' => 900001, 'lrefno' => 'SDR-BEFORE-OS', 'linvoice_no' => 'SDR-BEFORE-OS', 'lcustomerid' => 'SDR-BEFORE-BUYER', 'ldate' => '2026-12-03', 'lcancel' => 0]);
+    $insert('tbldelivery_receipt_items', ['lor_refno' => 'SDR-BEFORE-OS', 'litem_refno' => 'ITEM', 'linv_refno' => 'ITEM', 'lqty' => 1, 'lprice' => 100]);
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-NEVER-REF', 'linqno' => 'INQ-SDR-NEVER', 'lcustomerid' => 'SDR-NEVER-BUYER', 'ldate' => '2026-12-01', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SDR-NEVER-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
     $salesDevelopment = (new App\Repositories\SalesDevelopmentReportRepository($db))->report(900001, '2026-12-01', '2026-12-31', 'not_purchase', 1, 50);
     $sdrNumbers = array_column($salesDevelopment['items'], 'inquiry_no');
     $assert(!in_array('INQ-SDR-ORDER-SIDE', $sdrNumbers, true), 'an order linked only by linquiry_refno removes the inquiry item from the Sales Development report');
-    $laterIndex = array_search('INQ-SDR-LATER', $sdrNumbers, true);
-    $laterRow = $laterIndex === false ? [] : $salesDevelopment['items'][$laterIndex];
-    $assert(($laterRow['purchase_status'] ?? '') === 'bought_later' && ($laterRow['bought_later_doc_type'] ?? '') === 'Order Slip', 'an item bought later on a separate order slip is flagged bought_later');
+    $assert(!in_array('INQ-SDR-LATER', $sdrNumbers, true), 'an item bought later on a separate order slip is left out of the Sales Development report');
+    $assert(!in_array('INQ-SDR-LEGACY', $sdrNumbers, true), 'an item bought later on a legacy order slip line (linv_refno only) is left out');
+    $assert(in_array('INQ-SDR-BEFORE', $sdrNumbers, true), 'an item bought only before the inquiry stays on the Sales Development report');
+    $assert(in_array('INQ-SDR-NEVER', $sdrNumbers, true), 'an item the customer never bought stays on the Sales Development report');
+    $assert($salesDevelopment['meta']['total'] === count($salesDevelopment['items']), 'the Sales Development total counts only the rows still shown');
+    $sdrSummary = (new App\Repositories\SalesDevelopmentReportRepository($db))->summary(900001, '2026-12-01', '2026-12-31', 'not_purchase', 1, 50);
+    $assert(array_sum(array_map('intval', array_column($sdrSummary['items'], 'inquiry_count'))) === count($salesDevelopment['items']), 'the demand summary leaves out items bought later too');
 
     $seedOrder('SO-SILVER-SECOND', '');
     $pdo->exec("UPDATE tbltransaction SET lcustomerid = 'SILVER-INQUIRY', ldate = '2026-12-03' WHERE lrefno = 'SO-SILVER-SECOND'");

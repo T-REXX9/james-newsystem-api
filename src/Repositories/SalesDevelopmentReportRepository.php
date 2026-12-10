@@ -27,12 +27,13 @@ final class SalesDevelopmentReportRepository
     ): array {
         $offset = ($page - 1) * $perPage;
 
-        [$whereSql, $params] = $this->buildFilters($mainId, $dateFrom, $dateTo, $category);
+        [$boughtLaterJoinSql, $whereSql, $params] = $this->buildFilters($mainId, $dateFrom, $dateTo, $category);
 
         $countSql = <<<SQL
 SELECT COUNT(*)
 FROM tblinquiry_item i
 INNER JOIN tblinquiry tr ON tr.lrefno = i.linq_refno
+{$boughtLaterJoinSql}
 WHERE {$whereSql}
 SQL;
 
@@ -62,6 +63,7 @@ SELECT
     COALESCE(i.litem_refno, '') AS item_refno
 FROM tblinquiry_item i
 INNER JOIN tblinquiry tr ON tr.lrefno = i.linq_refno
+{$boughtLaterJoinSql}
 LEFT JOIN tblpatient current_customer
     ON current_customer.lmain_id = tr.lmain_id
    AND current_customer.lsessionid = tr.lcustomerid
@@ -95,8 +97,6 @@ SQL;
         }
         unset($row);
 
-        $items = $this->attachLaterPurchases($mainId, $items);
-
         return [
             'items' => $items,
             'meta' => [
@@ -124,7 +124,7 @@ SQL;
     ): array {
         $offset = ($page - 1) * $perPage;
 
-        [$whereSql, $params] = $this->buildFilters($mainId, $dateFrom, $dateTo, $category);
+        [$boughtLaterJoinSql, $whereSql, $params] = $this->buildFilters($mainId, $dateFrom, $dateTo, $category);
 
         $countSql = <<<SQL
 SELECT COUNT(*)
@@ -132,6 +132,7 @@ FROM (
     SELECT i.lpartno, i.litem_code, i.ldesc
     FROM tblinquiry_item i
     INNER JOIN tblinquiry tr ON tr.lrefno = i.linq_refno
+    {$boughtLaterJoinSql}
     WHERE {$whereSql}
     GROUP BY i.lpartno, i.litem_code, i.ldesc
 ) x
@@ -155,6 +156,7 @@ SELECT
     CAST(COALESCE(AVG(COALESCE(i.lprice, 0)), 0) AS DECIMAL(15,2)) AS average_price
 FROM tblinquiry_item i
 INNER JOIN tblinquiry tr ON tr.lrefno = i.linq_refno
+{$boughtLaterJoinSql}
 WHERE {$whereSql}
 GROUP BY i.lpartno, i.litem_code, i.ldesc
 ORDER BY total_quantity DESC, inquiry_count DESC, part_no ASC
@@ -184,118 +186,7 @@ SQL;
     }
 
     /**
-     * Case 184: flag inquiry items the customer bought later on a separate (non-cancelled)
-     * invoice or order slip, dated on or after the inquiry. Same sources as Purchase History.
-     *
-     * @param array<int, array<string, mixed>> $items
-     * @return array<int, array<string, mixed>>
-     */
-    private function attachLaterPurchases(int $mainId, array $items): array
-    {
-        $customerIds = [];
-        $itemRefnos = [];
-        $earliestDate = '';
-        foreach ($items as $row) {
-            $customerId = trim((string) ($row['customer_id'] ?? ''));
-            $itemRefno = trim((string) ($row['item_refno'] ?? ''));
-            if ($customerId === '' || $itemRefno === '') {
-                continue;
-            }
-            $customerIds[$customerId] = true;
-            $itemRefnos[$itemRefno] = true;
-            $date = (string) ($row['sales_date'] ?? '');
-            if ($earliestDate === '' || ($date !== '' && $date < $earliestDate)) {
-                $earliestDate = $date;
-            }
-        }
-
-        // customer|item => purchases sorted by date
-        $purchases = [];
-        if ($customerIds !== [] && $earliestDate !== '') {
-            // Native prepares: each UNION branch needs its own placeholder names.
-            $params = [
-                'inv_main_id' => (string) $mainId,
-                'inv_date_from' => $earliestDate,
-                'os_main_id' => (string) $mainId,
-                'os_date_from' => $earliestDate,
-            ];
-            $invCustomerIn = $this->inPlaceholders('inv_cust', array_keys($customerIds), $params);
-            $invItemIn = $this->inPlaceholders('inv_item', array_keys($itemRefnos), $params);
-            $osCustomerIn = $this->inPlaceholders('os_cust', array_keys($customerIds), $params);
-            $osItemIn = $this->inPlaceholders('os_item', array_keys($itemRefnos), $params);
-
-            $sql = <<<SQL
-SELECT 'Invoice' AS doc_type, inv.lcustomerid AS customer_id, it.litem_refno AS item_refno,
-       COALESCE(inv.ldate, '') AS doc_date, COALESCE(inv.linvoice_no, '') AS doc_no, COALESCE(inv.lrefno, '') AS doc_refno
-FROM tblinvoice_list inv
-INNER JOIN tblinvoice_itemrec it ON it.linvoice_refno = inv.lrefno
-WHERE inv.lmain_id = :inv_main_id
-  AND inv.lcustomerid IN ({$invCustomerIn})
-  AND it.litem_refno IN ({$invItemIn})
-  AND inv.ldate >= :inv_date_from
-  AND (inv.lcancel IS NULL OR inv.lcancel = 0)
-UNION ALL
-SELECT 'Order Slip' AS doc_type, dr.lcustomerid AS customer_id, di.litem_refno AS item_refno,
-       COALESCE(dr.ldate, '') AS doc_date, COALESCE(dr.linvoice_no, '') AS doc_no, COALESCE(dr.lrefno, '') AS doc_refno
-FROM tbldelivery_receipt dr
-INNER JOIN tbldelivery_receipt_items di ON di.lor_refno = dr.lrefno
-WHERE dr.lmain_id = :os_main_id
-  AND dr.lcustomerid IN ({$osCustomerIn})
-  AND di.litem_refno IN ({$osItemIn})
-  AND dr.ldate >= :os_date_from
-  AND (dr.lcancel IS NULL OR dr.lcancel = 0)
-ORDER BY doc_date ASC, doc_no ASC
-SQL;
-            $stmt = $this->db->pdo()->prepare($sql);
-            foreach ($params as $key => $value) {
-                $stmt->bindValue($key, $value, PDO::PARAM_STR);
-            }
-            $stmt->execute();
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $purchase) {
-                $key = (string) $purchase['customer_id'] . '|' . (string) $purchase['item_refno'];
-                $purchases[$key][] = $purchase;
-            }
-        }
-
-        foreach ($items as &$row) {
-            $key = trim((string) ($row['customer_id'] ?? '')) . '|' . trim((string) ($row['item_refno'] ?? ''));
-            $inquiryDate = (string) ($row['sales_date'] ?? '');
-            $match = null;
-            foreach ($purchases[$key] ?? [] as $purchase) {
-                if ((string) $purchase['doc_date'] >= $inquiryDate) {
-                    $match = $purchase;
-                    break;
-                }
-            }
-            $row['purchase_status'] = $match === null ? 'never_bought' : 'bought_later';
-            $row['bought_later_doc_type'] = $match['doc_type'] ?? '';
-            $row['bought_later_doc_no'] = $match['doc_no'] ?? '';
-            $row['bought_later_doc_refno'] = $match['doc_refno'] ?? '';
-            $row['bought_later_date'] = $match['doc_date'] ?? '';
-        }
-        unset($row);
-
-        return $items;
-    }
-
-    /**
-     * @param array<int, string> $values
-     * @param array<string, string> $params
-     */
-    private function inPlaceholders(string $prefix, array $values, array &$params): string
-    {
-        $names = [];
-        foreach (array_values($values) as $index => $value) {
-            $name = $prefix . '_' . $index;
-            $params[$name] = $value;
-            $names[] = ':' . $name;
-        }
-
-        return implode(', ', $names);
-    }
-
-    /**
-     * @return array{0:string,1:array<string,string>}
+     * @return array{0:string,1:string,2:array<string,string>}
      */
     private function buildFilters(int $mainId, string $dateFrom, string $dateTo, string $category): array
     {
@@ -341,6 +232,45 @@ SQL;
               AND so_item.litem_refno = i.litem_refno
         )';
 
-        return [implode(' AND ', $where), $params];
+        // Case 184: drop items the customer already bought on a separate (non-cancelled) invoice
+        // or order slip dated on or after the inquiry. Same sources as Purchase History; legacy
+        // lines keep the item id in linv_refno instead of litem_refno.
+        $joinSql = <<<SQL
+LEFT JOIN (
+    SELECT bought.customer_id, bought.item_key, MAX(bought.doc_date) AS last_date
+    FROM (
+        SELECT later_inv.lcustomerid AS customer_id,
+               COALESCE(NULLIF(TRIM(later_inv_item.litem_refno), ''), later_inv_item.linv_refno) AS item_key,
+               later_inv.ldate AS doc_date
+        FROM tblinvoice_list later_inv
+        INNER JOIN tblinvoice_itemrec later_inv_item ON later_inv_item.linvoice_refno = later_inv.lrefno
+        WHERE later_inv.lmain_id = :bought_inv_main_id
+          AND later_inv.ldate >= :bought_inv_date_from
+          AND (later_inv.lcancel IS NULL OR later_inv.lcancel = 0)
+        UNION ALL
+        SELECT later_dr.lcustomerid AS customer_id,
+               COALESCE(NULLIF(TRIM(later_dr_item.litem_refno), ''), later_dr_item.linv_refno) AS item_key,
+               later_dr.ldate AS doc_date
+        FROM tbldelivery_receipt later_dr
+        INNER JOIN tbldelivery_receipt_items later_dr_item ON later_dr_item.lor_refno = later_dr.lrefno
+        WHERE later_dr.lmain_id = :bought_dr_main_id
+          AND later_dr.ldate >= :bought_dr_date_from
+          AND (later_dr.lcancel IS NULL OR later_dr.lcancel = 0)
+    ) bought
+    WHERE TRIM(COALESCE(bought.customer_id, '')) <> ''
+      AND TRIM(COALESCE(bought.item_key, '')) <> ''
+    GROUP BY bought.customer_id, bought.item_key
+) bought_later
+    ON bought_later.customer_id = tr.lcustomerid
+   AND bought_later.item_key = i.litem_refno
+   AND bought_later.last_date >= tr.ldate
+SQL;
+        $where[] = 'bought_later.customer_id IS NULL';
+        $params['bought_inv_main_id'] = (string) $mainId;
+        $params['bought_inv_date_from'] = $dateFrom;
+        $params['bought_dr_main_id'] = (string) $mainId;
+        $params['bought_dr_date_from'] = $dateFrom;
+
+        return [$joinSql, implode(' AND ', $where), $params];
     }
 }
