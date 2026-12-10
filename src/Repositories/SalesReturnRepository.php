@@ -1292,6 +1292,12 @@ SQL;
         return $this->incidentLinks()->pendingForCustomer($mainId, $customerId, $currentRefno);
     }
 
+    /** Case 189: every customer's incident reports still waiting for a sales return. */
+    public function pendingIncidentReportsForAllCustomers(int $mainId, int $limit = 300): array
+    {
+        return $this->incidentLinks()->pendingForAllCustomers($mainId, $limit);
+    }
+
     private function incidentLinks(): SalesReturnIncidentLinkStore
     {
         return new SalesReturnIncidentLinkStore($this->db);

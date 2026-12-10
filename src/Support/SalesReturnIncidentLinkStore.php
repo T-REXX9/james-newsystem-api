@@ -35,9 +35,31 @@ final class SalesReturnIncidentLinkStore
         if ($mainId <= 0 || $customerId === '') {
             return [];
         }
-        $this->ensureTable();
 
-        $stmt = $this->db->pdo()->prepare(<<<'SQL'
+        return $this->pending($mainId, $customerId, $currentRefno, 100);
+    }
+
+    /**
+     * Case 189 (owner follow-up): every customer's incident reports that are
+     * still waiting for a sales return, so staff can pick one up front.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function pendingForAllCustomers(int $mainId, int $limit = 300): array
+    {
+        if ($mainId <= 0) {
+            return [];
+        }
+
+        return $this->pending($mainId, null, '', max(1, min(500, $limit)));
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function pending(int $mainId, ?string $customerId, string $currentRefno, int $limit): array
+    {
+        $this->ensureTable();
+        $customerSql = $customerId !== null ? 'AND ir.contact_id = :contact_id' : '';
+        $stmt = $this->db->pdo()->prepare(<<<SQL
 SELECT
     ir.id,
     COALESCE(ir.ir_number, '') AS ir_number,
@@ -47,26 +69,32 @@ SELECT
     ir.description,
     ir.approval_status,
     ir.related_transactions,
+    COALESCE(ir.reported_by, '') AS reported_by,
+    COALESCE(ira.disposition, '') AS return_disposition,
+    COALESCE(ira.status, '') AS return_action_status,
     COALESCE(iri.part_no, '') AS part_no,
     COALESCE(iri.item_code, '') AS item_code,
     COALESCE(iri.description, '') AS item_description
 FROM incident_reports ir
 LEFT JOIN incident_report_items iri
   ON iri.main_id = ir.main_id AND iri.incident_report_id = ir.id
+LEFT JOIN incident_return_actions ira
+  ON ira.main_id = ir.main_id AND ira.incident_report_id = ir.id
 LEFT JOIN sales_return_incident_links link
   ON link.main_id = ir.main_id AND link.incident_report_id = ir.id
 WHERE ir.main_id = :main_id
-  AND ir.contact_id = :contact_id
+  {$customerSql}
   AND ir.approval_status <> 'rejected'
+  AND (ira.status IS NULL OR ira.status <> 'cancelled')
   AND (link.lid IS NULL OR link.credit_memo_refno = :current_refno)
 ORDER BY ir.report_date DESC, ir.created_at DESC
-LIMIT 100
+LIMIT {$limit}
 SQL);
-        $stmt->execute([
-            'main_id' => $mainId,
-            'contact_id' => $customerId,
-            'current_refno' => $currentRefno,
-        ]);
+        $params = ['main_id' => $mainId, 'current_refno' => $currentRefno];
+        if ($customerId !== null) {
+            $params['contact_id'] = $customerId;
+        }
+        $stmt->execute($params);
 
         $rows = [];
         $seen = [];
@@ -101,6 +129,10 @@ SQL);
             }
             $rows[] = [
                 'id' => $id,
+                'contact_id' => (string) ($row['contact_id'] ?? ''),
+                'customer_name' => '',
+                'reported_by' => (string) $row['reported_by'],
+                'return_disposition' => (string) $row['return_disposition'],
                 'ir_number' => (string) $row['ir_number'],
                 'report_date' => (string) ($row['report_date'] ?? ''),
                 'issue_type' => (string) ($row['issue_type'] ?? ''),
@@ -113,6 +145,46 @@ SQL);
                 'orders' => $orders,
             ];
         }
+
+        return $this->attachCustomerNames($mainId, $rows);
+    }
+
+    /**
+     * Company names come from the legacy latin1 tblpatient, read separately so
+     * no utf8mb4/latin1 collation mix happens in one query (prod MySQL 8.0).
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array<string, mixed>>
+     */
+    private function attachCustomerNames(int $mainId, array $rows): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(
+            static fn (array $row): string => (string) $row['contact_id'],
+            $rows
+        ))));
+        if ($ids === []) {
+            return $rows;
+        }
+        $names = [];
+        try {
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
+                $stmt = $this->db->pdo()->prepare(
+                    "SELECT lsessionid, lcompany FROM tblpatient
+                     WHERE lmain_id = ? AND lsessionid IN ({$placeholders})"
+                );
+                $stmt->execute([$mainId, ...$chunk]);
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $patient) {
+                    $names[(string) $patient['lsessionid']] = trim((string) ($patient['lcompany'] ?? ''));
+                }
+            }
+        } catch (\Throwable $e) {
+            return $rows;
+        }
+        foreach ($rows as &$row) {
+            $row['customer_name'] = $names[$row['contact_id']] ?? '';
+        }
+        unset($row);
 
         return $rows;
     }

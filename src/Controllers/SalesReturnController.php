@@ -54,9 +54,14 @@ final class SalesReturnController
             throw new HttpException(422, 'main_id is required');
         }
 
+        $customerId = trim((string) ($query['customer_id'] ?? ''));
+        if ($customerId === '' && ($query['scope'] ?? '') === 'all') {
+            return $this->repo->pendingIncidentReportsForAllCustomers($mainId, (int) ($query['limit'] ?? 300));
+        }
+
         return $this->repo->pendingIncidentReports(
             $mainId,
-            trim((string) ($query['customer_id'] ?? '')),
+            $customerId,
             trim((string) ($query['refno'] ?? ''))
         );
     }
