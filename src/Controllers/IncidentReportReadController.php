@@ -22,11 +22,13 @@ final class IncidentReportReadController
     ) {
     }
 
-    /** GET /daily-call-monitoring/incident-report-unread-summary */
+    /** GET /daily-call-monitoring/incident-report-unread-summary (pending reports per customer) */
     public function summary(array $params = [], array $query = [], array $body = []): array
     {
         [$mainId, $viewerUserId] = $this->scope($query, $body);
-        $byContact = $this->viewableUnread($mainId, $viewerUserId);
+        // Case 190/192 follow-up: the list is "Pending Incident Reports" now. A
+        // report leaves it only when it is approved or rejected, not when read.
+        $byContact = $this->viewableOnly($mainId, $viewerUserId, $this->store->pendingByContact($mainId));
 
         $totals = ['today' => 0, 'week' => 0, 'month' => 0, 'all' => 0];
         foreach ($byContact as $counts) {
@@ -71,7 +73,15 @@ final class IncidentReportReadController
      */
     private function viewableUnread(int $mainId, int $viewerUserId): array
     {
-        $unread = $this->store->unreadByContact($mainId, $viewerUserId);
+        return $this->viewableOnly($mainId, $viewerUserId, $this->store->unreadByContact($mainId, $viewerUserId));
+    }
+
+    /**
+     * @param array<string, array{total: int, today: int, week: int, month: int, latest_at: string}> $unread
+     * @return array<string, array{total: int, today: int, week: int, month: int, latest_at: string}>
+     */
+    private function viewableOnly(int $mainId, int $viewerUserId, array $unread): array
+    {
         if ($unread === []) {
             return [];
         }

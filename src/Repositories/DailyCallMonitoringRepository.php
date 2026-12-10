@@ -2783,7 +2783,23 @@ SQL);
                     && trim((string) ($item['supplier_id'] ?? '')) === ''
                     && trim((string) ($item['supplier_name'] ?? '')) === ''
                 ) {
-                    throw new \RuntimeException('A supplier must be linked before approving a return to factory');
+                    // Case 190/192: items picked from purchase history carry no supplier,
+                    // so fill it from the product's supplier list. If none is on file the
+                    // return still goes ahead with the supplier left unassigned.
+                    $supplier = $this->resolveIncidentItemSupplier($pdo, $item);
+                    if ($supplier !== null) {
+                        $pdo->prepare(
+                            'UPDATE incident_report_items SET supplier_id = :supplier_id, supplier_name = :supplier_name
+                             WHERE main_id = :main_id AND id = :id'
+                        )->execute([
+                            'supplier_id' => $supplier['supplier_id'],
+                            'supplier_name' => $supplier['supplier_name'],
+                            'main_id' => $mainId,
+                            'id' => $item['id'],
+                        ]);
+                        $item['supplier_id'] = $supplier['supplier_id'];
+                        $item['supplier_name'] = $supplier['supplier_name'];
+                    }
                 }
 
                 $returnActionId = 'IRA-' . bin2hex(random_bytes(12));
@@ -2844,6 +2860,56 @@ SQL);
             }
             throw $error;
         }
+    }
+
+    /**
+     * Preferred supplier for an incident item: the cheapest active supplier in
+     * tblsupplier_cost for the item's inventory record (same ranking as the
+     * product page's supplier list). Null when nothing is on file.
+     *
+     * @return array{supplier_id: string, supplier_name: string}|null
+     */
+    private function resolveIncidentItemSupplier(PDO $pdo, array $item): ?array
+    {
+        $itemCode = trim((string) ($item['item_code'] ?? ''));
+        $partNo = trim((string) ($item['part_no'] ?? ''));
+        if ($itemCode === '' && $partNo === '') {
+            return null;
+        }
+
+        $sessionStmt = $pdo->prepare(
+            $itemCode !== ''
+                ? 'SELECT CAST(lsession AS CHAR) FROM tblinventory_item WHERE litemcode = :value ORDER BY lstatus = 1 DESC LIMIT 1'
+                : 'SELECT CAST(lsession AS CHAR) FROM tblinventory_item WHERE lpartno = :value ORDER BY lstatus = 1 DESC LIMIT 1'
+        );
+        $sessionStmt->execute(['value' => $itemCode !== '' ? $itemCode : $partNo]);
+        $session = trim((string) ($sessionStmt->fetchColumn() ?: ''));
+        if ($session === '') {
+            return null;
+        }
+
+        $supplierStmt = $pdo->prepare(
+            "SELECT
+                CAST(sc.lsupplier_id AS CHAR) AS supplier_id,
+                COALESCE(NULLIF(s.lcompany, ''), NULLIF(s.lsupplier_remark, ''), NULLIF(sc.lsupplier_name, ''), '') AS supplier_name
+             FROM tblsupplier_cost sc
+             LEFT JOIN tblsupplier s ON CAST(s.lid AS CHAR) = CAST(sc.lsupplier_id AS CHAR)
+             WHERE sc.litemsession = :session
+             ORDER BY CAST(COALESCE(s.lstatus, 1) AS SIGNED) = 1 DESC, sc.lcost ASC, sc.lid DESC
+             LIMIT 1"
+        );
+        $supplierStmt->execute(['session' => $session]);
+        $row = $supplierStmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return null;
+        }
+        $supplierId = trim((string) ($row['supplier_id'] ?? ''));
+        $supplierName = trim((string) ($row['supplier_name'] ?? ''));
+        if ($supplierId === '' && $supplierName === '') {
+            return null;
+        }
+
+        return ['supplier_id' => $supplierId, 'supplier_name' => $supplierName];
     }
 
     private function getOwnerContacts(int $mainId): array

@@ -69,8 +69,17 @@ final class IncidentReportReadStateStore
             'viewer_author' => $viewerUserId,
         ]);
 
+        return $this->countsByContact($stmt->fetchAll(PDO::FETCH_ASSOC) ?: []);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return array<string, array{total: int, today: int, week: int, month: int, latest_at: string}>
+     */
+    private function countsByContact(array $rows): array
+    {
         $result = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+        foreach ($rows as $row) {
             $contactId = trim((string) ($row['contact_id'] ?? ''));
             if ($contactId === '') {
                 continue;
@@ -85,6 +94,32 @@ final class IncidentReportReadStateStore
         }
 
         return $result;
+    }
+
+    /**
+     * Case 190/192 follow-up: "Pending Incident Reports" per customer. A report
+     * stays here until it is approved or rejected, no matter who opened it.
+     *
+     * @return array<string, array{total: int, today: int, week: int, month: int, latest_at: string}>
+     */
+    public function pendingByContact(int $mainId): array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT
+                ir.contact_id,
+                COUNT(*) AS total,
+                SUM(' . self::PERIOD_CONDITIONS['today'] . ') AS today,
+                SUM(' . self::PERIOD_CONDITIONS['week'] . ') AS week,
+                SUM(' . self::PERIOD_CONDITIONS['month'] . ") AS month,
+                MAX(ir.created_at) AS latest_at
+             FROM incident_reports ir
+             WHERE ir.main_id = :main_id
+               AND LOWER(COALESCE(NULLIF(ir.approval_status, ''), 'pending')) = 'pending'
+             GROUP BY ir.contact_id"
+        );
+        $stmt->execute(['main_id' => $mainId]);
+
+        return $this->countsByContact($stmt->fetchAll(PDO::FETCH_ASSOC) ?: []);
     }
 
     /**

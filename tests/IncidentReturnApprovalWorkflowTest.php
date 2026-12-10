@@ -171,16 +171,32 @@ try {
         incident_approval_assert(str_contains($error->getMessage(), 'affected item'), 'approval without an affected item is blocked');
     }
 
-    try {
-        $repo->reviewIncidentReport($mainId, 501, 'Master User', $factoryNoSupplierId, 'approved', 'return_to_factory', '');
-        incident_approval_assert(false, 'factory return without supplier is blocked');
-    } catch (RuntimeException $error) {
-        incident_approval_assert(str_contains($error->getMessage(), 'supplier'), 'factory return without supplier is blocked');
-    }
+    // Case 190/192: items picked from purchase history have no supplier. Return
+    // to factory must still be selectable; the supplier stays unassigned when the
+    // product has none on file.
+    $factoryNoSupplier = $repo->reviewIncidentReport($mainId, 501, 'Master User', $factoryNoSupplierId, 'approved', 'return_to_factory', '');
+    incident_approval_assert_eq('approved', $factoryNoSupplier['approval_status'] ?? null, 'factory return without a supplier on file is still approved');
+    incident_approval_assert_eq('return_to_factory', $factoryNoSupplier['return_action']['disposition'] ?? null, 'factory return without a supplier on file keeps its disposition');
 
-    $statusStmt = $pdo->prepare('SELECT approval_status FROM incident_reports WHERE main_id = :main_id AND id = :id');
-    $statusStmt->execute(['main_id' => $mainId, 'id' => $factoryNoSupplierId]);
-    incident_approval_assert_eq('pending', (string) $statusStmt->fetchColumn(), 'blocked factory return rolls back to pending');
+    // ...and when the product does have suppliers, the cheapest active one is filled in.
+    $knownItemCode = (string) ($pdo->query(
+        "SELECT i.litemcode FROM tblinventory_item i
+         JOIN tblsupplier_cost sc ON sc.litemsession = i.lsession
+         WHERE COALESCE(i.litemcode, '') <> '' AND COALESCE(sc.lsupplier_id, '') <> ''
+         LIMIT 1"
+    )->fetchColumn() ?: '');
+    if ($knownItemCode !== '') {
+        $factoryResolvedId = $prefix . 'factory-resolved';
+        $insertReport($factoryResolvedId, $contactA, 'Factory return resolves the supplier.');
+        $insertItem($factoryResolvedId, $contactA, 'product-resolved', $knownItemCode, '', null, null);
+        $repo->reviewIncidentReport($mainId, 501, 'Master User', $factoryResolvedId, 'approved', 'return_to_factory', '');
+        $resolvedStmt = $pdo->prepare('SELECT supplier_id FROM incident_return_actions WHERE main_id = :main_id AND incident_report_id = :id');
+        $resolvedStmt->execute(['main_id' => $mainId, 'id' => $factoryResolvedId]);
+        incident_approval_assert(trim((string) $resolvedStmt->fetchColumn()) !== '', 'factory return fills the supplier from the product supplier list');
+        $itemSupplierStmt = $pdo->prepare('SELECT supplier_id FROM incident_report_items WHERE main_id = :main_id AND incident_report_id = :id');
+        $itemSupplierStmt->execute(['main_id' => $mainId, 'id' => $factoryResolvedId]);
+        incident_approval_assert(trim((string) $itemSupplierStmt->fetchColumn()) !== '', 'resolved supplier is saved on the incident item');
+    }
 
     try {
         $repo->reviewIncidentReport($mainId, 501, 'Master User', $approveId, 'approved', 'return_to_stock', '');
@@ -247,9 +263,9 @@ try {
     }
 
     $pdo->prepare('UPDATE incident_reports SET created_at = DATE_SUB(created_at, INTERVAL 1 DAY) WHERE main_id = :main_id AND id = :id')
-        ->execute(['main_id' => $mainId, 'id' => $factoryNoSupplierId]);
+        ->execute(['main_id' => $mainId, 'id' => $missingItemId]);
     try {
-        $repo->updateIncidentReportMessage($mainId, $factoryNoSupplierId, 'Next-day change.', null);
+        $repo->updateIncidentReportMessage($mainId, $missingItemId, 'Next-day change.', null);
         incident_approval_assert(false, 'report message cannot be edited after the filing day');
     } catch (RuntimeException $error) {
         incident_approval_assert(str_contains($error->getMessage(), 'day the incident report was filed'), 'report message cannot be edited after the filing day');
