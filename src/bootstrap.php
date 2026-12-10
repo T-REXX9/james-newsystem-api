@@ -1102,6 +1102,7 @@ function app_router(): Router
     $router->post('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/messages', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'createCallReportReply']));
     $router->patch('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/read', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markCallReportThreadRead']));
     $router->post('/api/v1/daily-call-monitoring/incident-reports', $requireActionAuth([$dailyCallMonitoringController, 'createIncidentReport'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/message', $requireActionAuth([$dailyCallMonitoringController, 'updateIncidentReportMessage'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/decision', $requireApproverAction([$dailyCallMonitoringController, 'reviewIncidentReport'], ['Sales Return (Credit)', 'Sales Return', 'SR']));
     $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads', $requireActionAuth([$incidentAttachmentController, 'createUpload'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}/chunks', $requireActionAuth([$incidentAttachmentController, 'appendChunk'], 'Daily Call Monitoring Dashboard', 'add'));

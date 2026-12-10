@@ -232,6 +232,29 @@ try {
         incident_approval_assert_eq(403, $error->statusCode(), 'cross-account decision is blocked by controller');
     }
 
+    // Same-day message correction (case 190).
+    $edited = $repo->updateIncidentReportMessage($mainId, $sameClientId, 'Corrected message.', 'Corrected note.');
+    incident_approval_assert_eq('Corrected message.', $edited['description'] ?? null, 'pending same-day report message can be corrected');
+    incident_approval_assert_eq('Corrected note.', $edited['notes'] ?? null, 'pending same-day report notes can be corrected');
+    incident_approval_assert_eq(true, $edited['message_editable'] ?? null, 'same-day pending report is marked editable');
+    incident_approval_assert_eq(false, $historyById[$approveId]['message_editable'] ?? null, 'reviewed report is not marked editable');
+
+    try {
+        $repo->updateIncidentReportMessage($mainId, $approveId, 'Late change.', null);
+        incident_approval_assert(false, 'reviewed report message cannot be edited');
+    } catch (RuntimeException $error) {
+        incident_approval_assert(str_contains($error->getMessage(), 'already been reviewed'), 'reviewed report message cannot be edited');
+    }
+
+    $pdo->prepare('UPDATE incident_reports SET created_at = DATE_SUB(created_at, INTERVAL 1 DAY) WHERE main_id = :main_id AND id = :id')
+        ->execute(['main_id' => $mainId, 'id' => $factoryNoSupplierId]);
+    try {
+        $repo->updateIncidentReportMessage($mainId, $factoryNoSupplierId, 'Next-day change.', null);
+        incident_approval_assert(false, 'report message cannot be edited after the filing day');
+    } catch (RuntimeException $error) {
+        incident_approval_assert(str_contains($error->getMessage(), 'day the incident report was filed'), 'report message cannot be edited after the filing day');
+    }
+
     echo "\nIncident return approval workflow tests: {$passed} passed, {$failed} failed.\n";
 } catch (Throwable $error) {
     $failed++;

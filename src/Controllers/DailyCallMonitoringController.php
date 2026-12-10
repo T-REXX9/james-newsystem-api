@@ -395,6 +395,37 @@ final class DailyCallMonitoringController
         }
     }
 
+    /**
+     * Correct an incident report's message (description / notes). Allowed only
+     * on the day the report was filed and while it is still pending.
+     */
+    public function updateIncidentReportMessage(array $params = [], array $query = [], array $body = []): array
+    {
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $mainId = (int) ($body['main_id'] ?? 0);
+        if ((int) ($claims['sub'] ?? 0) <= 0 || $mainId <= 0) {
+            throw new HttpException(422, 'main_id and an authenticated account are required');
+        }
+        if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+        $reportId = trim((string) ($params['reportId'] ?? ''));
+        if ($reportId === '') {
+            throw new HttpException(422, 'reportId is required');
+        }
+        $description = trim((string) ($body['description'] ?? ''));
+        if ($description === '') {
+            throw new HttpException(422, 'description is required');
+        }
+        $notes = isset($body['notes']) ? trim((string) $body['notes']) : null;
+
+        try {
+            return $this->repo->updateIncidentReportMessage($mainId, $reportId, $description, $notes);
+        } catch (\RuntimeException $error) {
+            throw new HttpException(409, $error->getMessage());
+        }
+    }
+
     public function reviewIncidentReport(array $params = [], array $query = [], array $body = []): array
     {
         $claims = (array) ($body['__auth_claims'] ?? []);
@@ -405,6 +436,11 @@ final class DailyCallMonitoringController
         }
         if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
             throw new HttpException(403, 'Invalid account scope');
+        }
+        // Sales return approval is Master User only; a staff "approve"
+        // permission on Sales Return is not enough.
+        if ((string) ($claims['user_type'] ?? '') !== '1') {
+            throw new HttpException(403, 'Only the Master User can approve or reject a sales return');
         }
         $reportId = trim((string) ($params['reportId'] ?? ''));
         $decision = strtolower(trim((string) ($body['decision'] ?? '')));

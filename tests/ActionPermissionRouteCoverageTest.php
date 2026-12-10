@@ -31,6 +31,7 @@ $expected = [
     '/api/v1/daily-call-monitoring/do-not-contact-flag' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/do-not-contact-flags/bulk' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-reports' => '$requireActionAuth',
+    '/api/v1/daily-call-monitoring/incident-reports/{reportId}/message' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-attachments/uploads' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}/chunks' => '$requireActionAuth',
     '/api/v1/call-system/auto-reply-settings' => '$requireMasterUser',

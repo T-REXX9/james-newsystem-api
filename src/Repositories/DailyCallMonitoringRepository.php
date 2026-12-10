@@ -2437,6 +2437,7 @@ SELECT
     ir.approval_date,
     ir.decision_note,
     ir.notes,
+    (ir.approval_status = 'pending' AND DATE(ir.created_at) = CURDATE()) AS message_editable,
     iri.product_id,
     iri.item_code,
     iri.part_no,
@@ -2484,6 +2485,7 @@ SQL);
             $incidentRow['related_transactions'] = $this->decodeJsonArray($incidentRow['related_transactions'] ?? null);
             $incidentRow['customer_incident_count'] = (int) ($incidentRow['customer_incident_count'] ?? 0);
             $incidentRow['item_incident_count'] = (int) ($incidentRow['item_incident_count'] ?? 0);
+            $incidentRow['message_editable'] = (int) ($incidentRow['message_editable'] ?? 0) === 1;
             $incidentRow['return_action'] = !empty($incidentRow['return_action_id']) ? [
                 'id' => (string) $incidentRow['return_action_id'],
                 'disposition' => (string) ($incidentRow['return_disposition'] ?? ''),
@@ -2657,6 +2659,48 @@ SQL);
             throw new \RuntimeException('Failed to load created incident report');
         }
         return $created;
+    }
+
+    /**
+     * Same-day correction of an incident report's message. Checked against the
+     * database date so it agrees with message_editable on the report.
+     */
+    public function updateIncidentReportMessage(int $mainId, string $reportId, string $description, ?string $notes): array
+    {
+        $pdo = $this->db->pdo();
+        $stmt = $pdo->prepare(
+            'SELECT approval_status, DATE(created_at) = CURDATE() AS filed_today
+             FROM incident_reports WHERE main_id = :main_id AND id = :id LIMIT 1'
+        );
+        $stmt->execute(['main_id' => $mainId, 'id' => $reportId]);
+        $report = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($report === false) {
+            throw new \RuntimeException('Incident report not found');
+        }
+        if (strtolower((string) ($report['approval_status'] ?? 'pending')) !== 'pending') {
+            throw new \RuntimeException('This incident report has already been reviewed and can no longer be edited');
+        }
+        if ((int) ($report['filed_today'] ?? 0) !== 1) {
+            throw new \RuntimeException('The message can only be edited on the day the incident report was filed');
+        }
+
+        $update = $pdo->prepare(
+            'UPDATE incident_reports
+             SET description = :description, notes = :notes, updated_at = CURRENT_TIMESTAMP(3)
+             WHERE main_id = :main_id AND id = :id'
+        );
+        $update->execute([
+            'description' => $description,
+            'notes' => $notes === '' ? null : $notes,
+            'main_id' => $mainId,
+            'id' => $reportId,
+        ]);
+
+        $updated = $this->getIncidentReportById($mainId, $reportId);
+        if ($updated === null) {
+            throw new \RuntimeException('Failed to load updated incident report');
+        }
+        return $updated;
     }
 
     public function backfillMissingIncidentReportNumbers(): int
@@ -3912,6 +3956,7 @@ SELECT
     ir.approval_date,
     ir.decision_note,
     ir.notes,
+    (ir.approval_status = 'pending' AND DATE(ir.created_at) = CURDATE()) AS message_editable,
     iri.product_id,
     iri.item_code,
     iri.part_no,
@@ -3958,6 +4003,7 @@ SQL);
         $row['related_transactions'] = $this->decodeJsonArray($row['related_transactions'] ?? null);
         $row['customer_incident_count'] = (int) ($row['customer_incident_count'] ?? 0);
         $row['item_incident_count'] = (int) ($row['item_incident_count'] ?? 0);
+        $row['message_editable'] = (int) ($row['message_editable'] ?? 0) === 1;
         $row['return_action'] = !empty($row['return_action_id']) ? [
             'id' => (string) $row['return_action_id'],
             'disposition' => (string) ($row['return_disposition'] ?? ''),
