@@ -168,6 +168,18 @@ final class SalesReturnRepository
         }
     }
 
+    /** Case 190: Remark, Comment / Instruction and Customer Complaint (payload key => column). */
+    private const MESSAGE_FIELDS = ['remark' => 'lremark', 'note' => 'lnote', 'complaint_note' => 'lcomplaintnote'];
+
+    private const MESSAGE_LOCKED_ERROR = 'Remarks can only be edited on the day the sales return was created.';
+
+    /** Case 190: the message fields stay editable only on the creation day (app clock, same as created_at). */
+    private function isCreatedToday(string $createdAt): bool
+    {
+        $createdAt = trim($createdAt);
+        return $createdAt !== '' && substr($createdAt, 0, 10) === date('Y-m-d');
+    }
+
     private function ensurePendingStatus(int $mainId, string $refno): array
     {
         $pdo = $this->db->pdo();
@@ -487,6 +499,16 @@ SQL);
     {
         $current = $this->ensurePendingStatus($mainId, $refno);
 
+        // Case 190: after the creation day, the message fields can no longer change.
+        if (!$this->isCreatedToday((string) ($current['created_at'] ?? ''))) {
+            foreach (self::MESSAGE_FIELDS as $payloadKey => $dbCol) {
+                if (array_key_exists($payloadKey, $payload)
+                    && trim((string) $payload[$payloadKey]) !== trim((string) ($current[$dbCol] ?? ''))) {
+                    throw new RuntimeException(self::MESSAGE_LOCKED_ERROR);
+                }
+            }
+        }
+
         // Case 189: the order ref # cannot be removed, and the customer must match it.
         if (array_intersect(['type', 'invoice_refno', 'customer_id'], array_keys($payload)) !== []) {
             $nextType = array_key_exists('type', $payload) ? trim((string) $payload['type']) : trim((string) ($current['ltype'] ?? ''));
@@ -568,6 +590,67 @@ SQL);
             }
         }
         $stmt->execute();
+
+        return $this->show($mainId, $refno) ?? [];
+    }
+
+    /**
+     * Case 190: correct the message fields on the day the return was created,
+     * even after posting. A posted return's ledger remark follows the new Remark.
+     */
+    public function updateMessage(int $mainId, string $refno, array $payload, int $userId = 0): array
+    {
+        $pdo = $this->db->pdo();
+        $stmt = $pdo->prepare(
+            'SELECT * FROM tblcredit_memo WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id LIMIT 1'
+        );
+        $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
+        $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
+        $stmt->execute();
+        $current = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($current === false) {
+            throw new RuntimeException('Credit memo not found');
+        }
+        if (!$this->isCreatedToday((string) ($current['created_at'] ?? ''))) {
+            throw new RuntimeException(self::MESSAGE_LOCKED_ERROR);
+        }
+
+        $sets = [];
+        $params = ['refno' => $refno, 'main_id' => $mainId];
+        foreach (self::MESSAGE_FIELDS as $payloadKey => $dbCol) {
+            if (array_key_exists($payloadKey, $payload)) {
+                $sets[] = "{$dbCol} = :set_{$payloadKey}";
+                $params['set_' . $payloadKey] = trim((string) $payload[$payloadKey]);
+            }
+        }
+        if ($sets === []) {
+            return $this->show($mainId, $refno) ?? [];
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'UPDATE tblcredit_memo SET ' . implode(', ', $sets)
+                . ' WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id'
+            )->execute($params);
+
+            $isPosted = strtolower(trim((string) ($current['lstatus'] ?? ''))) === 'posted';
+            if ($isPosted && array_key_exists('remark', $payload)) {
+                $pdo->prepare(
+                    "UPDATE tblledger SET lremarks = :remarks WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id AND lref_name = 'Credit Memo'"
+                )->execute([
+                    'remarks' => 'Sales Return:' . $params['set_remark'],
+                    'refno' => $refno,
+                    'main_id' => $mainId,
+                ]);
+            }
+
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+        (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Return Entry', 'Edit Sales Return Remarks', $refno);
 
         return $this->show($mainId, $refno) ?? [];
     }
@@ -1282,6 +1365,7 @@ SQL;
         $link = $this->incidentLinks()->findForRefno($mainId, $refno);
         $row['incident_report_id'] = $link['incident_report_id'] ?? '';
         $row['incident_report_number'] = $link['ir_number'] ?? '';
+        $row['remarks_editable'] = $this->isCreatedToday((string) ($row['created_at'] ?? ''));
 
         return $row;
     }

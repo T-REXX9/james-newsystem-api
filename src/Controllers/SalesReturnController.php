@@ -143,6 +143,26 @@ final class SalesReturnController
         }
     }
 
+    /** Case 190: same-day correction of Remark / Comment / Customer Complaint, posted or not. */
+    public function updateMessage(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = (int) ($body['main_id'] ?? 0);
+        if ($mainId <= 0) {
+            throw new HttpException(422, 'main_id is required');
+        }
+
+        $refno = trim((string) ($params['refno'] ?? ''));
+        if ($refno === '') {
+            throw new HttpException(422, 'refno is required');
+        }
+
+        try {
+            return $this->repo->updateMessage($mainId, $refno, $body, (int) ($body['user_id'] ?? 0));
+        } catch (RuntimeException $e) {
+            throw new HttpException(422, $e->getMessage());
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Source Items (available items from linked Invoice/OR)
     // -----------------------------------------------------------------------

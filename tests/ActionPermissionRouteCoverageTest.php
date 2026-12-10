@@ -80,6 +80,7 @@ $expected = [
     '/api/v1/sales-inquiries/{inquiryRefno}/no-sale-reason' => '$requireSalesInquiryWriteAuth',
     '/api/v1/sales-inquiry-items/{itemId}' => '$requireSalesInquiryWriteAuth',
     '/api/v1/sales-returns/{refno}' => '$requireActionAuth',
+    '/api/v1/sales-returns/{refno}/message' => '$requireActionAuth',
 ];
 
 foreach ($expected as $route => $wrapper) {
