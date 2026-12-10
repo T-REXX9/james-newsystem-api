@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Http\Response;
 use App\Repositories\DailyCallQaRepository;
+use App\Support\DailyCallQaAttachmentStore;
 use App\Support\Exceptions\HttpException;
 
 final class DailyCallQaController
 {
-    public function __construct(private readonly DailyCallQaRepository $repo)
-    {
+    public function __construct(
+        private readonly DailyCallQaRepository $repo,
+        private readonly DailyCallQaAttachmentStore $attachments = new DailyCallQaAttachmentStore()
+    ) {
     }
 
     /** Any signed-in user: the playbook with the viewer's own read marks. */
@@ -74,6 +78,7 @@ final class DailyCallQaController
             $folderId,
             $this->text($body, 'question', 'Question', DailyCallQaRepository::MAX_QUESTION_LENGTH),
             $this->text($body, 'answer', 'Answer', DailyCallQaRepository::MAX_ANSWER_LENGTH),
+            $this->attachmentList($mainId, $body),
             $userId,
         );
     }
@@ -86,6 +91,7 @@ final class DailyCallQaController
             $this->id($params, 'subjectId'),
             $this->text($body, 'question', 'Question', DailyCallQaRepository::MAX_QUESTION_LENGTH),
             $this->text($body, 'answer', 'Answer', DailyCallQaRepository::MAX_ANSWER_LENGTH),
+            $this->attachmentList($mainId, $body),
             $userId,
         );
     }
@@ -104,6 +110,95 @@ final class DailyCallQaController
         $subjectId = $this->id($params, 'subjectId');
         $this->repo->moveSubject($mainId, $subjectId, $this->direction($body));
         return ['id' => $subjectId];
+    }
+
+    /** Master user starts a chunked upload of a picture, video or PDF. */
+    public function createUpload(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = $this->scope($body, true);
+        return $this->attachments->createSession(
+            $mainId,
+            trim((string) ($body['filename'] ?? '')),
+            trim((string) ($body['mime'] ?? '')),
+            (int) ($body['bytes'] ?? 0)
+        );
+    }
+
+    public function appendChunk(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = $this->scope($body, true);
+        $chunk = $body['__raw_body'] ?? null;
+        if (!is_string($chunk) || $chunk === '') throw new HttpException(422, 'Chunk body is required');
+        return $this->attachments->appendChunk($mainId, trim((string) ($params['uploadId'] ?? '')), $chunk);
+    }
+
+    public function discardUpload(array $params = [], array $query = [], array $body = []): array
+    {
+        $this->scope($body, true);
+        $this->attachments->discard(trim((string) ($params['uploadId'] ?? '')));
+        return ['discarded' => true];
+    }
+
+    /** Any signed-in user of the account streams a file saved on one of its live subjects. */
+    public function download(array $params = [], array $query = [], array $body = []): ?array
+    {
+        [$mainId] = $this->scope($body, false);
+        $file = $this->attachments->resolveForDownload($mainId, trim((string) ($params['filename'] ?? '')));
+        if (!$this->repo->hasAttachment($mainId, $file['filename'])) {
+            throw new HttpException(404, 'Attachment was not found.');
+        }
+
+        $bytes = filesize($file['path']);
+        $handle = $bytes === false ? false : fopen($file['path'], 'rb');
+        if ($handle === false) throw new HttpException(500, 'Unable to read attachment.');
+        if (function_exists('set_time_limit')) @set_time_limit(0);
+
+        http_response_code(200);
+        header('Content-Type: ' . $file['mime']);
+        header('Content-Length: ' . (string) $bytes);
+        header('Content-Disposition: inline; filename="' . $file['filename'] . '"');
+        header('Cache-Control: private, no-store');
+        header('X-Content-Type-Options: nosniff');
+        header('Access-Control-Allow-Origin: *');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization');
+        header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        Response::flush();
+        try {
+            while (!feof($handle)) {
+                $chunk = fread($handle, 1024 * 64);
+                if ($chunk === false || $chunk === '') break;
+                echo $chunk;
+                Response::flush();
+            }
+        } finally {
+            fclose($handle);
+        }
+        return null;
+    }
+
+    /**
+     * Attachments sent with a subject save: each must be a finished upload of this
+     * account. Omitted means none.
+     *
+     * @return list<array{filename: string, name: string, mime: string, bytes: int}>
+     */
+    private function attachmentList(int $mainId, array $body): array
+    {
+        $raw = $body['attachments'] ?? [];
+        if (!is_array($raw) || !array_is_list($raw)) throw new HttpException(422, 'attachments must be a list');
+        if (count($raw) > DailyCallQaRepository::MAX_ATTACHMENTS) {
+            throw new HttpException(422, 'Only ' . DailyCallQaRepository::MAX_ATTACHMENTS . ' files can be attached to one question.');
+        }
+        $list = [];
+        $seen = [];
+        foreach ($raw as $item) {
+            if (!is_array($item)) throw new HttpException(422, 'Invalid attachment');
+            $described = $this->attachments->describe($mainId, (string) ($item['filename'] ?? ''), (string) ($item['name'] ?? ''));
+            if (isset($seen[$described['filename']])) continue;
+            $seen[$described['filename']] = true;
+            $list[] = $described;
+        }
+        return $list;
     }
 
     /**

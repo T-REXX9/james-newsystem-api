@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DailyCallQaAttachmentStore;
 use App\Support\Exceptions\HttpException;
 use PDO;
 
@@ -17,9 +18,13 @@ final class DailyCallQaRepository
     public const MAX_FOLDER_NAME_LENGTH = 120;
     public const MAX_QUESTION_LENGTH = 500;
     public const MAX_ANSWER_LENGTH = 4000;
+    public const MAX_ATTACHMENTS = 10;
 
     private const TABLES = ['daily_call_qa_folders', 'daily_call_qa_subjects', 'daily_call_qa_reads'];
     private const MIGRATION_FILE = __DIR__ . '/../../migrations/090_daily_call_qa_playbook.sql';
+    private const ATTACHMENTS_MIGRATION_FILE = __DIR__ . '/../../migrations/095_daily_call_qa_attachments.sql';
+
+    private bool $schemaReady = false;
 
     public function __construct(private readonly Database $db)
     {
@@ -53,7 +58,7 @@ final class DailyCallQaRepository
         }
 
         $subjectStmt = $pdo->prepare(
-            "SELECT s.id, s.folder_id, s.question, s.answer, s.version, s.updated_at,
+            "SELECT s.id, s.folder_id, s.question, s.answer, s.attachments, s.version, s.updated_at,
                     COALESCE(NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(a.lfname), ''), NULLIF(TRIM(a.llname), ''))), ''), '') AS updated_by_name,
                     r.read_at
              FROM daily_call_qa_subjects s
@@ -130,15 +135,18 @@ final class DailyCallQaRepository
         $this->swapWithNeighbor('daily_call_qa_folders', $mainId, $folderId, $direction, null);
     }
 
-    /** @return array<string, mixed> */
-    public function createSubject(int $mainId, int $folderId, string $question, string $answer, int $userId): array
+    /**
+     * @param list<array{filename: string, name: string, mime: string, bytes: int}> $attachments
+     * @return array<string, mixed>
+     */
+    public function createSubject(int $mainId, int $folderId, string $question, string $answer, array $attachments, int $userId): array
     {
         $this->ensureTables();
         $this->assertFolder($mainId, $folderId);
         $pdo = $this->db->pdo();
         $stmt = $pdo->prepare(
-            'INSERT INTO daily_call_qa_subjects (main_id, folder_id, question, answer, sort_order, version, created_by, updated_by)
-             SELECT :main_id, :folder_id, :question, :answer, COALESCE(MAX(sort_order), 0) + 1, 1, :created_by, :updated_by
+            'INSERT INTO daily_call_qa_subjects (main_id, folder_id, question, answer, attachments, sort_order, version, created_by, updated_by)
+             SELECT :main_id, :folder_id, :question, :answer, :attachments, COALESCE(MAX(sort_order), 0) + 1, 1, :created_by, :updated_by
              FROM daily_call_qa_subjects
              WHERE main_id = :scope_main_id AND folder_id = :scope_folder_id AND deleted_at IS NULL'
         );
@@ -147,6 +155,7 @@ final class DailyCallQaRepository
             'folder_id' => $folderId,
             'question' => $question,
             'answer' => $answer,
+            'attachments' => self::encodeAttachments($attachments),
             'created_by' => $userId,
             'updated_by' => $userId,
             'scope_main_id' => $mainId,
@@ -157,28 +166,37 @@ final class DailyCallQaRepository
     }
 
     /**
-     * Saves new text. The version only goes up when the question or answer actually
-     * changed, so a no-op save does not ask staff to read it again.
+     * Saves new text and attachments. The version only goes up when the question,
+     * answer or attachment list actually changed, so a no-op save does not ask staff
+     * to read it again.
      *
+     * @param list<array{filename: string, name: string, mime: string, bytes: int}> $attachments
      * @return array<string, mixed>
      */
-    public function updateSubject(int $mainId, int $subjectId, string $question, string $answer, int $userId): array
+    public function updateSubject(int $mainId, int $subjectId, string $question, string $answer, array $attachments, int $userId): array
     {
         $this->ensureTables();
         $this->assertSubject($mainId, $subjectId);
+        $encodedAttachments = self::encodeAttachments($attachments);
         $stmt = $this->db->pdo()->prepare(
             'UPDATE daily_call_qa_subjects
-             SET version = version + IF(BINARY question <> BINARY :new_question OR BINARY answer <> BINARY :new_answer, 1, 0),
+             SET version = version + IF(
+                     BINARY question <> BINARY :new_question
+                     OR BINARY answer <> BINARY :new_answer
+                     OR NOT (BINARY attachments <=> BINARY :new_attachments), 1, 0),
                  question = :question,
                  answer = :answer,
+                 attachments = :attachments,
                  updated_by = :updated_by
              WHERE id = :id AND main_id = :main_id AND deleted_at IS NULL'
         );
         $stmt->execute([
             'new_question' => $question,
             'new_answer' => $answer,
+            'new_attachments' => $encodedAttachments,
             'question' => $question,
             'answer' => $answer,
+            'attachments' => $encodedAttachments,
             'updated_by' => $userId,
             'id' => $subjectId,
             'main_id' => $mainId,
@@ -279,7 +297,7 @@ SQL);
     private function findSubject(int $mainId, int $subjectId, int $viewerUserId): array
     {
         $stmt = $this->db->pdo()->prepare(
-            "SELECT s.id, s.folder_id, s.question, s.answer, s.version, s.updated_at,
+            "SELECT s.id, s.folder_id, s.question, s.answer, s.attachments, s.version, s.updated_at,
                     COALESCE(NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(a.lfname), ''), NULLIF(TRIM(a.llname), ''))), ''), '') AS updated_by_name,
                     r.read_at
              FROM daily_call_qa_subjects s
@@ -305,11 +323,63 @@ SQL);
             'folder_id' => (int) $row['folder_id'],
             'question' => (string) $row['question'],
             'answer' => (string) $row['answer'],
+            'attachments' => self::decodeAttachments($row['attachments'] ?? null),
             'version' => (int) $row['version'],
             'updated_at' => (string) $row['updated_at'],
             'updated_by_name' => (string) $row['updated_by_name'],
             'read_at' => (string) ($row['read_at'] ?? ''),
         ];
+    }
+
+    /** True when a live subject of this account lists the stored file. */
+    public function hasAttachment(int $mainId, string $filename): bool
+    {
+        $this->ensureTables();
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT 1
+             FROM daily_call_qa_subjects s
+             JOIN daily_call_qa_folders f ON f.id = s.folder_id AND f.deleted_at IS NULL
+             WHERE s.main_id = :main_id AND s.deleted_at IS NULL AND s.attachments LIKE :needle
+             LIMIT 1'
+        );
+        $stmt->execute([
+            'main_id' => $mainId,
+            'needle' => '%"filename":"' . addcslashes($filename, '%_\\') . '"%',
+        ]);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    /** @param list<array{filename: string, name: string, mime: string, bytes: int}> $attachments */
+    private static function encodeAttachments(array $attachments): ?string
+    {
+        if ($attachments === []) {
+            return null;
+        }
+        return json_encode(array_values($attachments), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?: null;
+    }
+
+    /** @return list<array{filename: string, name: string, mime: string, bytes: int, url: string}> */
+    private static function decodeAttachments(mixed $raw): array
+    {
+        $list = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+        if (!is_array($list)) {
+            return [];
+        }
+        $attachments = [];
+        foreach ($list as $item) {
+            $filename = is_array($item) ? (string) ($item['filename'] ?? '') : '';
+            if ($filename === '') {
+                continue;
+            }
+            $attachments[] = [
+                'filename' => $filename,
+                'name' => (string) ($item['name'] ?? $filename),
+                'mime' => (string) ($item['mime'] ?? ''),
+                'bytes' => (int) ($item['bytes'] ?? 0),
+                'url' => DailyCallQaAttachmentStore::buildApiPath($filename),
+            ];
+        }
+        return $attachments;
     }
 
     private function assertFolder(int $mainId, int $folderId): void
@@ -378,26 +448,49 @@ SQL);
         }
     }
 
-    /** Runs migration 090 when its tables are missing so the page works before the migration is applied. */
+    /**
+     * Runs migration 090 when its tables are missing and 095 when the attachments
+     * column is missing, so the page works before the migrations are applied.
+     */
     private function ensureTables(): void
     {
+        if ($this->schemaReady) {
+            return;
+        }
         $pdo = $this->db->pdo();
         $stmt = $pdo->prepare(
             'SELECT COUNT(*) FROM information_schema.TABLES
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (:folders, :subjects, :reads)'
         );
         $stmt->execute(['folders' => self::TABLES[0], 'subjects' => self::TABLES[1], 'reads' => self::TABLES[2]]);
-        if ((int) $stmt->fetchColumn() === count(self::TABLES) || $pdo->inTransaction()) {
+        if ($pdo->inTransaction()) {
             return;
         }
+        if ((int) $stmt->fetchColumn() !== count(self::TABLES)) {
+            $this->runMigration(self::MIGRATION_FILE);
+        }
 
-        $sql = is_readable(self::MIGRATION_FILE) ? (string) file_get_contents(self::MIGRATION_FILE) : '';
+        $columnStmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'daily_call_qa_subjects' AND COLUMN_NAME = 'attachments'"
+        );
+        $columnStmt->execute();
+        if ((int) $columnStmt->fetchColumn() === 0) {
+            $this->runMigration(self::ATTACHMENTS_MIGRATION_FILE);
+        }
+        $this->schemaReady = true;
+    }
+
+    private function runMigration(string $file): void
+    {
+        $pdo = $this->db->pdo();
+        $sql = is_readable($file) ? (string) file_get_contents($file) : '';
         $sql = (string) preg_replace('/^\s*--.*$/m', '', $sql);
         foreach (array_filter(array_map('trim', explode(';', $sql))) as $statement) {
             try {
                 $pdo->exec($statement);
             } catch (\Throwable $e) {
-                // Another request may have created it first.
+                // Another request may have applied it first.
             }
         }
     }

@@ -1606,6 +1606,10 @@ function app_router(): Router
     $router->delete('/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}', $requireMasterUser([$dailyCallQaController, 'deleteSubject']));
     $router->post('/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}/move', $requireMasterUser([$dailyCallQaController, 'moveSubject']));
     $router->post('/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}/read', $requireBearerAuthWithClaims([$dailyCallQaController, 'markRead']));
+    $router->post('/api/v1/daily-call-monitoring/call-playbook/attachment-uploads', $requireMasterUser([$dailyCallQaController, 'createUpload']));
+    $router->post('/api/v1/daily-call-monitoring/call-playbook/attachment-uploads/{uploadId}/chunks', $requireMasterUser([$dailyCallQaController, 'appendChunk']));
+    $router->delete('/api/v1/daily-call-monitoring/call-playbook/attachment-uploads/{uploadId}', $requireMasterUser([$dailyCallQaController, 'discardUpload']));
+    $router->get('/api/v1/daily-call-monitoring/call-playbook/attachments/{filename}', $requireBearerAuthWithClaims([$dailyCallQaController, 'download']));
     $router->post('/api/v1/customer-merges/groups/merge', $requireMasterUser([$customerMergeController, 'mergeGroup']));
     $router->post('/api/v1/customer-merges/preview', $requireMasterUser([$customerMergeController, 'preview']));
     $router->post('/api/v1/customer-merges/execute', $requireMasterUser([$customerMergeController, 'execute']));
