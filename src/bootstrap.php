@@ -111,6 +111,7 @@ require __DIR__ . '/Support/ReceivingDateSql.php';
 require __DIR__ . '/Support/ReferenceDateSql.php';
 require __DIR__ . '/Support/VipDocumentDiscount.php';
 require __DIR__ . '/Support/VipStanding.php';
+require __DIR__ . '/Support/IncidentReportReadStateStore.php';
 require __DIR__ . '/Support/SalesInquiryUnitPriceGate.php';
 require __DIR__ . '/Support/ActionPermissionPolicy.php';
 require __DIR__ . '/Support/DocumentDatePolicy.php';
@@ -223,6 +224,7 @@ require __DIR__ . '/Controllers/OrderSlipController.php';
 require __DIR__ . '/Controllers/InvoiceController.php';
 require __DIR__ . '/Controllers/InactiveActiveCustomersReportController.php';
 require __DIR__ . '/Controllers/IncidentItemsReportController.php';
+require __DIR__ . '/Controllers/IncidentReportReadController.php';
 require __DIR__ . '/Controllers/InquiryReportController.php';
 require __DIR__ . '/Controllers/InventoryAuditController.php';
 require __DIR__ . '/Controllers/InventoryReportController.php';
@@ -358,6 +360,11 @@ function app_router(): Router
         new App\Repositories\CallReportRepository($db),
         new App\Repositories\CustomerDatabaseRepository($db),
         new App\Repositories\CustomerRepository($db),
+        $mergeRedirects
+    );
+    $incidentReportReadController = new App\Controllers\IncidentReportReadController(
+        new App\Support\IncidentReportReadStateStore($db),
+        new App\Repositories\DailyCallMonitoringRepository($db),
         $mergeRedirects
     );
     $incidentAttachmentController = new IncidentAttachmentController(
@@ -1103,6 +1110,9 @@ function app_router(): Router
     $router->patch('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/read', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markCallReportThreadRead']));
     $router->post('/api/v1/daily-call-monitoring/incident-reports', $requireActionAuth([$dailyCallMonitoringController, 'createIncidentReport'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/message', $requireActionAuth([$dailyCallMonitoringController, 'updateIncidentReportMessage'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->get('/api/v1/daily-call-monitoring/incident-report-unread-summary', $requireBearerAuthWithClaims([$incidentReportReadController, 'summary']));
+    $router->patch('/api/v1/daily-call-monitoring/incident-reports/read-all', $requireBearerAuthWithClaims([$incidentReportReadController, 'markAllRead']));
+    $router->patch('/api/v1/daily-call-monitoring/customers/{contactId}/incident-reports/read', $requireBearerAuthWithClaims([$incidentReportReadController, 'markContactRead']));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/decision', $requireApproverAction([$dailyCallMonitoringController, 'reviewIncidentReport'], ['Sales Return (Credit)', 'Sales Return', 'SR']));
     $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads', $requireActionAuth([$incidentAttachmentController, 'createUpload'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->post('/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}/chunks', $requireActionAuth([$incidentAttachmentController, 'appendChunk'], 'Daily Call Monitoring Dashboard', 'add'));
