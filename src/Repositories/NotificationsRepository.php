@@ -280,13 +280,29 @@ final class NotificationsRepository
             ];
         }
 
-        $select = $this->db->pdo()->prepare(
-            'SELECT lid FROM tblnotifications WHERE luserid = :user_id AND lrefno = :refno AND lstatus = 1'
-        );
-        $select->execute([
+        // Stored refnos usually carry an action suffix or a different format
+        // ("sales_inquiry:ID:create", "call-report-agent-message:ID"), so "type:id" alone
+        // matched nothing and clicked notifications came back unread (case 70 follow-up).
+        // Also match on the stored metadata type/id; the type is cut to the legacy length.
+        $where = 'luserid = :user_id AND lstatus = 1 AND (lrefno = :refno';
+        $params = [
             ':user_id' => $userId,
             ':refno' => $referenceKey,
-        ]);
+        ];
+        if ($refno === '' && $entityType !== '' && $entityId !== '') {
+            $where .= " OR (linv_session LIKE :entity_id_like
+                    AND JSON_VALID(linv_session)
+                    AND JSON_UNQUOTE(JSON_EXTRACT(linv_session, '$.e')) = :meta_entity_type
+                    AND JSON_UNQUOTE(JSON_EXTRACT(linv_session, '$.i')) = :meta_entity_id)";
+            $metaEntityId = substr($entityId, 0, self::LEGACY_METADATA_VALUE_LIMITS['i']);
+            $params[':entity_id_like'] = '%' . addcslashes($metaEntityId, '%_\\') . '%';
+            $params[':meta_entity_type'] = substr($entityType, 0, self::LEGACY_METADATA_VALUE_LIMITS['e']);
+            $params[':meta_entity_id'] = $metaEntityId;
+        }
+        $where .= ')';
+
+        $select = $this->db->pdo()->prepare('SELECT lid FROM tblnotifications WHERE ' . $where);
+        $select->execute($params);
         $ids = array_map(
             static fn (array $row): string => (string) ($row['lid'] ?? ''),
             $select->fetchAll(PDO::FETCH_ASSOC)
@@ -301,13 +317,8 @@ final class NotificationsRepository
             ];
         }
 
-        $update = $this->db->pdo()->prepare(
-            'UPDATE tblnotifications SET lstatus = 0 WHERE luserid = :user_id AND lrefno = :refno AND lstatus = 1'
-        );
-        $update->execute([
-            ':user_id' => $userId,
-            ':refno' => $referenceKey,
-        ]);
+        $update = $this->db->pdo()->prepare('UPDATE tblnotifications SET lstatus = 0 WHERE ' . $where);
+        $update->execute($params);
 
         return [
             'success' => true,
