@@ -232,6 +232,21 @@ try {
     $assert($silverLedger['totals']['debit'] === 15900.0, 'full Silver inquiry-to-document flow bills 900 once plus the qualifier');
     $assert(str_contains($silverLedger['rows'][1]['remarks'], '10% SILVER DISCOUNT'), 'full Silver flow displays the posted discount remark');
 
+    // Case 184: an order linked only from the order side still removes the inquiry item, and an
+    // unconverted inquiry whose item the customer bought on a separate order slip is flagged.
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-ORDER-SIDE-REF', 'linqno' => 'INQ-SDR-ORDER-SIDE', 'lcustomerid' => 'CUSTOMER', 'ldate' => '2026-12-01', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SDR-ORDER-SIDE-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    $insert('tbltransaction', ['lmain_id' => 900001, 'lrefno' => 'SDR-ORDER-SIDE-SO', 'lsaleno' => 'SDR-ORDER-SIDE-SO', 'lcustomerid' => 'CUSTOMER', 'ldate' => '2026-12-01', 'lcancel' => 0, 'linquiry_refno' => 'SDR-ORDER-SIDE-REF']);
+    $insert('tbltransaction_item', ['lrefno' => 'SDR-ORDER-SIDE-SO', 'litem_refno' => 'ITEM', 'linv_refno' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lcancel' => 0]);
+    $insert('tblinquiry', ['lmain_id' => 900001, 'lrefno' => 'SDR-LATER-REF', 'linqno' => 'INQ-SDR-LATER', 'lcustomerid' => 'SILVER-INQUIRY', 'ldate' => '2026-12-01', 'lsubmitstat' => 'Pending', 'IsCancel' => 0]);
+    $insert('tblinquiry_item', ['linq_refno' => 'SDR-LATER-REF', 'litem_refno' => 'ITEM', 'litem_id' => 'ITEM', 'lqty' => 1, 'lprice' => 100, 'lapproved' => 1, 'lremark' => 'OnStock']);
+    $salesDevelopment = (new App\Repositories\SalesDevelopmentReportRepository($db))->report(900001, '2026-12-01', '2026-12-31', 'not_purchase', 1, 50);
+    $sdrNumbers = array_column($salesDevelopment['items'], 'inquiry_no');
+    $assert(!in_array('INQ-SDR-ORDER-SIDE', $sdrNumbers, true), 'an order linked only by linquiry_refno removes the inquiry item from the Sales Development report');
+    $laterIndex = array_search('INQ-SDR-LATER', $sdrNumbers, true);
+    $laterRow = $laterIndex === false ? [] : $salesDevelopment['items'][$laterIndex];
+    $assert(($laterRow['purchase_status'] ?? '') === 'bought_later' && ($laterRow['bought_later_doc_type'] ?? '') === 'Order Slip', 'an item bought later on a separate order slip is flagged bought_later');
+
     $seedOrder('SO-SILVER-SECOND', '');
     $pdo->exec("UPDATE tbltransaction SET lcustomerid = 'SILVER-INQUIRY', ldate = '2026-12-03' WHERE lrefno = 'SO-SILVER-SECOND'");
     (new App\Repositories\VipDocumentDiscountRepository($db))->upsertFromPayload(900001, 'sales_order', 'SO-SILVER-SECOND', 'SILVER-INQUIRY', '2026-12-03', 200.0, ['vip_applied' => 1, 'vip_tier' => 'silver', 'vip_percentage' => 10]);
