@@ -921,6 +921,7 @@ function app_router(): Router
     $router->get('/api/v1/customer-workflows/{contactId}/inquiries', $requireBearerAuthWithClaims([$customerWorkflowController, 'inquiries']));
     $router->get('/api/v1/customer-workflows/{contactId}/returns', $requireBearerAuthWithClaims([$customerWorkflowController, 'returns']));
     $router->get('/api/v1/customer-workflows/requests', $requireBearerAuthWithClaims([$customerWorkflowController, 'allRequests']));
+    $router->get('/api/v1/customer-workflows/requests/{requestId}/duplicate-matches', $requireMasterUser([$customerWorkflowController, 'duplicateMatches']));
     $router->get('/api/v1/customer-workflows/{contactId}/requests', $requireBearerAuthWithClaims([$customerWorkflowController, 'requests']));
     $router->post('/api/v1/customer-workflows/{contactId}/requests', $requireCustomerWorkflowRequestAuth([$customerWorkflowController, 'createRequest']));
     $router->post('/api/v1/customer-workflows/{contactId}/requests/{requestId}/review', $requireMasterUser([$customerWorkflowController, 'reviewRequest']));

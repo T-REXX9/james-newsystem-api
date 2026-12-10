@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Database;
 use App\Repositories\AuthRepository;
+use App\Repositories\CustomerDatabaseRepository;
 use App\Repositories\CustomerRequestRepository;
 use App\Repositories\NotificationsRepository;
 use App\Repositories\RolePermissionRepository;
@@ -98,6 +99,28 @@ final class CustomerWorkflowController
         [$mainId, , $seesAllRecords] = $this->context($query, $body);
         if (!$seesAllRecords) throw new HttpException(403, 'You do not have permission to see all customer detail update requests');
         return (new CustomerRequestRepository($this->db))->listAll($mainId);
+    }
+
+    /**
+     * Existing customers a pending duplicate-prospect request matches, using the
+     * same rules that flagged it at submission time.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function duplicateMatches(array $params, array $query, array $body): array
+    {
+        [$mainId] = $this->context($query, $body);
+        $requestId = trim((string) ($params['requestId'] ?? ''));
+        $request = (new CustomerRequestRepository($this->db))->request($mainId, 'pending-prospect-' . $requestId, $requestId);
+        if (($request['kind'] ?? '') !== 'duplicate_prospect') {
+            throw new HttpException(422, 'Only duplicate prospect requests have customer matches');
+        }
+        $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
+        return array_map(static fn (array $match): array => [
+            'session_id' => (string) ($match['session_id'] ?? ''),
+            'company' => (string) ($match['company'] ?? ''),
+            'matched_fields' => array_values($match['matched_fields'] ?? []),
+        ], (new CustomerDatabaseRepository($this->db))->findSimilarCustomers($mainId, $payload));
     }
 
     public function createRequest(array $params, array $query, array $body): array
