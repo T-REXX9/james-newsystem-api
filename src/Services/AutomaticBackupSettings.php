@@ -10,6 +10,10 @@ final class AutomaticBackupSettings
 {
     public const TIMEZONE = 'Asia/Manila';
 
+    public const TARGET_SYSTEM = 'system_storage';
+    public const TARGET_SECONDARY = 'secondary_disk';
+    public const TARGET_GOOGLE_DRIVE = 'google_drive';
+
     /**
      * @return array<string, mixed>
      */
@@ -22,7 +26,11 @@ final class AutomaticBackupSettings
             'time' => '02:00',
             'timezone' => self::TIMEZONE,
             'destination_path' => '',
+            'system_storage_enabled' => true,
+            'secondary_disk_enabled' => null,
+            'google_drive_enabled' => false,
             'retention_count' => 14,
+            'target_status' => [],
             'last_success_at' => null,
             'last_failure_at' => null,
             'last_failure_message' => null,
@@ -55,8 +63,14 @@ final class AutomaticBackupSettings
         $time = $timeMatch[1] . ':' . $timeMatch[2];
 
         $destination = trim((string) ($input['destination_path'] ?? ''));
-        if ($enabled && $destination === '') {
-            throw new HttpException(422, 'A Backup Destination is required before enabling Automatic Backup.');
+        $systemStorage = self::bool($input['system_storage_enabled'] ?? $base['system_storage_enabled']);
+        $secondaryDisk = self::secondaryDiskEnabled($input);
+        $googleDrive = self::bool($input['google_drive_enabled'] ?? false);
+        if ($secondaryDisk && $destination === '') {
+            throw new HttpException(422, 'Choose the secondary hard disk before turning it on.');
+        }
+        if ($enabled && !$systemStorage && !$secondaryDisk && !$googleDrive) {
+            throw new HttpException(422, 'Turn on at least one backup location before enabling Automatic Backup.');
         }
 
         $retention = (int) ($input['retention_count'] ?? $base['retention_count']);
@@ -88,11 +102,35 @@ final class AutomaticBackupSettings
             'time' => $time,
             'timezone' => self::TIMEZONE,
             'destination_path' => $destination,
+            'system_storage_enabled' => $systemStorage,
+            'secondary_disk_enabled' => $secondaryDisk,
+            'google_drive_enabled' => $googleDrive,
             'retention_count' => $retention,
+            'target_status' => is_array($input['target_status'] ?? null) ? $input['target_status'] : [],
             'last_success_at' => $input['last_success_at'] ?? $base['last_success_at'],
             'last_failure_at' => $input['last_failure_at'] ?? $base['last_failure_at'],
             'last_failure_message' => $input['last_failure_message'] ?? $base['last_failure_message'],
             'last_run_key' => $input['last_run_key'] ?? $base['last_run_key'],
         ];
+    }
+
+    /**
+     * Older saved settings only had destination_path; a saved path meant the disk was in use.
+     *
+     * @param array<string, mixed> $settings
+     */
+    public static function secondaryDiskEnabled(array $settings): bool
+    {
+        $value = $settings['secondary_disk_enabled'] ?? null;
+        if ($value === null) {
+            return trim((string) ($settings['destination_path'] ?? '')) !== '';
+        }
+        return self::bool($value);
+    }
+
+    private static function bool(mixed $value): bool
+    {
+        $parsed = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        return $parsed ?? (bool) $value;
     }
 }

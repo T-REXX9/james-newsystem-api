@@ -45,7 +45,7 @@ $run('defaults are daily 02:00 Asia/Manila with retention 14 and disabled', stat
     }
 });
 
-$run('rejects enable without a Backup Destination', static function (): void {
+$run('rejects enable when every backup location is off', static function (): void {
     $denied = false;
     try {
         AutomaticBackupSettings::normalizeAndValidate([
@@ -53,6 +53,7 @@ $run('rejects enable without a Backup Destination', static function (): void {
             'frequency' => 'daily',
             'time' => '02:00',
             'destination_path' => '',
+            'system_storage_enabled' => false,
             'retention_count' => 14,
         ]);
     } catch (HttpException $e) {
@@ -131,6 +132,44 @@ $run('normalizes HH:MM:SS time from browsers to HH:MM', static function (): void
     ]);
     if ($normalized['time'] !== '02:00') {
         throw new RuntimeException('expected normalized 02:00');
+    }
+});
+
+$run('system storage alone can enable Automatic Backup', static function (): void {
+    $normalized = AutomaticBackupSettings::normalizeAndValidate([
+        'enabled' => true,
+        'frequency' => 'daily',
+        'time' => '02:00',
+        'destination_path' => '',
+        'retention_count' => 14,
+    ]);
+    if ($normalized['system_storage_enabled'] !== true || $normalized['secondary_disk_enabled'] !== false) {
+        throw new RuntimeException('expected system storage on and secondary disk off: ' . json_encode($normalized));
+    }
+});
+
+$run('legacy saved destination_path keeps the secondary disk on', static function (): void {
+    if (!AutomaticBackupSettings::secondaryDiskEnabled(['destination_path' => '/media/HDD'])) {
+        throw new RuntimeException('expected legacy destination to count as secondary disk on');
+    }
+    if (AutomaticBackupSettings::secondaryDiskEnabled(['destination_path' => '/media/HDD', 'secondary_disk_enabled' => false])) {
+        throw new RuntimeException('explicit off must win');
+    }
+});
+
+$run('rejects secondary disk on without a chosen disk', static function (): void {
+    $denied = false;
+    try {
+        AutomaticBackupSettings::normalizeAndValidate([
+            'enabled' => false,
+            'destination_path' => '',
+            'secondary_disk_enabled' => true,
+        ]);
+    } catch (HttpException $e) {
+        $denied = $e->statusCode() === 422;
+    }
+    if (!$denied) {
+        throw new RuntimeException('expected 422');
     }
 });
 

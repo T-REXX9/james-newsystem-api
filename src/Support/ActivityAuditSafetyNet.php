@@ -58,6 +58,7 @@ final class ActivityAuditSafetyNet
         'POST /api/v1/promotions/upload-screenshot',
         'POST /api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/chunks',
         'POST /api/v1/server-maintenance/freight-charges-backup/uploads/{uploadId}/chunks',
+        'POST /api/v1/server-maintenance/google-drive/connect/poll',
     ];
 
     /** Route root segment => Activity Logs page name (matches existing page names). */

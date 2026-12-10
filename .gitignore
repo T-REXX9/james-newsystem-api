@@ -32,3 +32,10 @@ COPILOT.md
 conductor/
 docs/agents/
 dist-codex*/
+
+# Automatic Backup runtime data (case 191); google-drive-backup.json holds OAuth secrets
+/storage/automatic-backups/
+/storage/automatic-backup-settings.json
+/storage/automatic-backup-scheduler.json
+/storage/automatic-backup.log
+/storage/google-drive-backup.json

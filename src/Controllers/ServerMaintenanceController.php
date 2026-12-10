@@ -6,6 +6,7 @@ namespace App\Controllers;
 
 use App\Http\Response;
 use App\Services\AutomaticBackupRunner;
+use App\Services\AutomaticBackupSchedulerState;
 use App\Services\AutomaticBackupSettings;
 use App\Services\AutomaticBackupSettingsStore;
 use App\Services\BackupDestinationLister;
@@ -13,6 +14,8 @@ use App\Services\CorporateDumpImportService;
 use App\Services\CorporateDumpUploadStore;
 use App\Services\DatabaseBackupService;
 use App\Services\FreightChargesBackupService;
+use App\Services\GoogleDriveBackupClient;
+use App\Services\GoogleDriveBackupStore;
 use App\Support\Exceptions\HttpException;
 
 final class ServerMaintenanceController
@@ -26,7 +29,10 @@ final class ServerMaintenanceController
         private readonly CorporateDumpImportService $corporateDumpImportService,
         private readonly CorporateDumpUploadStore $corporateDumpUploadStore,
         private readonly FreightChargesBackupService $freightChargesBackupService,
-        private readonly CorporateDumpUploadStore $freightChargesDumpUploadStore
+        private readonly CorporateDumpUploadStore $freightChargesDumpUploadStore,
+        private readonly ?GoogleDriveBackupStore $googleDriveStore = null,
+        private readonly ?GoogleDriveBackupClient $googleDriveClient = null,
+        private readonly ?AutomaticBackupSchedulerState $schedulerState = null
     ) {
     }
 
@@ -40,6 +46,9 @@ final class ServerMaintenanceController
             'format' => 'sql.gz',
             'description' => 'Full logical dump of the application database (schema, data, routines, triggers, and events).',
             'automatic_backup' => $this->automaticBackupStore->load(),
+            'system_storage_path' => $this->automaticBackupRunner->systemStorageRoot(),
+            'google_drive' => $this->googleDriveStatus(),
+            'scheduler' => $this->schedulerState?->publicStatus(),
             'corporate_dump_import' => [
                 'supported_extensions' => ['.sql', '.sql.gz'],
                 'max_bytes' => CorporateDumpUploadStore::MAX_BYTES,
@@ -254,7 +263,11 @@ final class ServerMaintenanceController
             'last_failure_at' => $existing['last_failure_at'] ?? null,
             'last_failure_message' => $existing['last_failure_message'] ?? null,
             'last_run_key' => $existing['last_run_key'] ?? null,
+            'target_status' => $existing['target_status'] ?? [],
         ]));
+        if (($normalized['google_drive_enabled'] ?? false) && !($this->googleDriveStore?->isConnected() ?? false)) {
+            throw new HttpException(422, 'Connect Google Drive before turning on the Google Drive backup.');
+        }
 
         $this->automaticBackupStore->save($normalized);
         return $normalized;
@@ -264,14 +277,84 @@ final class ServerMaintenanceController
     {
         $this->assertMasterUser($body);
         return [
-            'items' => $this->destinationLister->listWritableDestinations(),
+            'items' => $this->destinationLister->listDestinations(),
         ];
+    }
+
+    public function startGoogleDriveConnect(array $params = [], array $query = [], array $body = []): array
+    {
+        $this->assertMasterUser($body);
+        try {
+            return $this->requireGoogleDriveClient()->startDeviceSignIn(
+                (string) ($body['client_id'] ?? ''),
+                (string) ($body['client_secret'] ?? '')
+            );
+        } catch (HttpException $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            throw new HttpException(422, $error->getMessage());
+        }
+    }
+
+    public function pollGoogleDriveConnect(array $params = [], array $query = [], array $body = []): array
+    {
+        $this->assertMasterUser($body);
+        try {
+            return $this->requireGoogleDriveClient()->pollDeviceSignIn();
+        } catch (HttpException $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            throw new HttpException(422, $error->getMessage());
+        }
+    }
+
+    public function disconnectGoogleDrive(array $params = [], array $query = [], array $body = []): array
+    {
+        $this->assertMasterUser($body);
+        $this->requireGoogleDriveClient()->disconnect();
+
+        $settings = $this->automaticBackupStore->load();
+        if ($settings['google_drive_enabled'] ?? false) {
+            $settings['google_drive_enabled'] = false;
+            $this->automaticBackupStore->save($settings);
+        }
+
+        return ['google_drive' => $this->googleDriveStatus(), 'automatic_backup' => $this->automaticBackupStore->load()];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function googleDriveStatus(): ?array
+    {
+        return $this->googleDriveStore?->publicStatus();
+    }
+
+    private function requireGoogleDriveClient(): GoogleDriveBackupClient
+    {
+        if ($this->googleDriveClient === null) {
+            throw new HttpException(503, 'Google Drive backup is not available on this server.');
+        }
+        return $this->googleDriveClient;
     }
 
     public function runAutomaticBackup(array $params = [], array $query = [], array $body = []): array
     {
         $this->assertMasterUser($body);
+        // The page queues the run for the cron runner: a full dump plus a cloud upload
+        // can outlast the web server's request timeout.
+        if (filter_var($body['queue'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            if ($this->schedulerState === null) {
+                throw new HttpException(503, 'Backup scheduler is not available on this server.');
+            }
+            $this->schedulerState->update(['run_requested_at' => date('c')]);
+            return ['status' => 'queued', 'scheduler' => $this->schedulerState->publicStatus()];
+        }
+
         $force = filter_var($body['force'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
         return $this->automaticBackupRunner->runDue($force);
     }
 

@@ -142,10 +142,26 @@ try {
         'frequency' => 'daily',
         'time' => '02:00',
         'destination_path' => '',
+        'system_storage_enabled' => false,
         'retention_count' => 14,
     ]);
 } catch (HttpException $e) {
     $enableDenied = $e->statusCode() === 422;
+}
+
+$driveDenied = false;
+try {
+    $controller->updateAutomaticBackup([], [], [
+        '__auth_claims' => ['user_type' => '1', 'sub' => 1],
+        'enabled' => true,
+        'google_drive_enabled' => true,
+    ]);
+} catch (HttpException $e) {
+    $driveDenied = $e->statusCode() === 422;
+}
+if (!$driveDenied) {
+    fwrite(STDERR, "Expected Google Drive on without a connection to be rejected\n");
+    exit(1);
 }
 if (!$enableDenied) {
     fwrite(STDERR, "Expected enable without destination to be rejected\n");

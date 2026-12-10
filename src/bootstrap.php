@@ -78,8 +78,11 @@ use App\Services\CorporateDumpImportService;
 use App\Services\CorporateDumpUploadStore;
 use App\Services\FreightChargesBackupService;
 use App\Services\AutomaticBackupRunner;
+use App\Services\AutomaticBackupSchedulerState;
 use App\Services\AutomaticBackupNotifier;
 use App\Services\BackupDestinationLister;
+use App\Services\GoogleDriveBackupClient;
+use App\Services\GoogleDriveBackupStore;
 use App\Http\Router;
 use App\Middleware\PermissionMiddleware;
 use App\Security\TokenService;
@@ -268,8 +271,11 @@ require __DIR__ . '/Services/FreightChargesBackupService.php';
 require __DIR__ . '/Services/AutomaticBackupSettingsStore.php';
 require __DIR__ . '/Services/AutomaticBackupOrganizer.php';
 require __DIR__ . '/Services/AutomaticBackupRunner.php';
+require __DIR__ . '/Services/AutomaticBackupSchedulerState.php';
 require __DIR__ . '/Services/AutomaticBackupNotifier.php';
 require __DIR__ . '/Services/BackupDestinationLister.php';
+require __DIR__ . '/Services/GoogleDriveBackupStore.php';
+require __DIR__ . '/Services/GoogleDriveBackupClient.php';
 
 Env::load(dirname(__DIR__) . '/.env');
 date_default_timezone_set((string) Env::get('APP_TIMEZONE', 'Asia/Manila'));
@@ -456,6 +462,8 @@ function app_router(): Router
     $freightChargesBackupService = new FreightChargesBackupService($db);
     $freightChargesDumpUploadStore = new CorporateDumpUploadStore($freightChargesDumpUploadDir, ['.jsonl.gz']);
     $automaticBackupNotifier = new AutomaticBackupNotifier($db);
+    $googleDriveBackupStore = new GoogleDriveBackupStore(dirname(__DIR__) . '/storage/google-drive-backup.json');
+    $googleDriveBackupClient = new GoogleDriveBackupClient($googleDriveBackupStore);
     $automaticBackupRunner = new AutomaticBackupRunner(
         $automaticBackupStore,
         $databaseBackupService->databaseName(),
@@ -463,7 +471,14 @@ function app_router(): Router
         static function (string $title, string $message) use ($automaticBackupNotifier): void {
             $automaticBackupNotifier->notifyMasters($title, $message);
         },
-        static fn (): \DateTimeImmutable => new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila'))
+        static fn (): \DateTimeImmutable => new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila')),
+        dirname(__DIR__) . '/storage/automatic-backups',
+        static fn (string $path, string $filename, int $keep): string => $googleDriveBackupClient->uploadBackup(
+            $path,
+            $filename,
+            $keep,
+            $databaseBackupService->databaseName()
+        )
     );
     $serverMaintenanceController = new ServerMaintenanceController(
         $databaseBackupService,
@@ -474,7 +489,10 @@ function app_router(): Router
         $corporateDumpImportService,
         $corporateDumpUploadStore,
         $freightChargesBackupService,
-        $freightChargesDumpUploadStore
+        $freightChargesDumpUploadStore,
+        $googleDriveBackupStore,
+        $googleDriveBackupClient,
+        new AutomaticBackupSchedulerState(dirname(__DIR__) . '/storage/automatic-backup-scheduler.json')
     );
 
     $requireBearerAuth = static function (callable $handler) use ($tokenService, $authRepo): callable {
@@ -1569,3 +1587,6 @@ function app_router(): Router
 
     return $router;
 }
+    $router->post('/api/v1/server-maintenance/google-drive/connect', $requireMasterUser([$serverMaintenanceController, 'startGoogleDriveConnect']));
+    $router->post('/api/v1/server-maintenance/google-drive/connect/poll', $requireMasterUser([$serverMaintenanceController, 'pollGoogleDriveConnect']));
+    $router->delete('/api/v1/server-maintenance/google-drive', $requireMasterUser([$serverMaintenanceController, 'disconnectGoogleDrive']));
