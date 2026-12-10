@@ -187,8 +187,18 @@ SQL;
             $where[] = 'COALESCE(i.lremark, "") = "OutStock"';
         } else {
             $where[] = 'COALESCE(i.lremark, "") = "OnStock"';
-            $where[] = '(i.lsorefno IS NULL OR TRIM(COALESCE(i.lsorefno, "")) = "")';
         }
+
+        // Exclude items that became a sales order. Item-level lsorefno is the old-system marker;
+        // newer conversions only linked the inquiry header, so also match the item in the linked order.
+        $where[] = '(i.lsorefno IS NULL OR TRIM(COALESCE(i.lsorefno, "")) = "")';
+        $where[] = 'NOT EXISTS (
+            SELECT 1
+            FROM tbltransaction_item so_item
+            WHERE TRIM(COALESCE(tr.lso_refno, "")) <> ""
+              AND so_item.lrefno = tr.lso_refno
+              AND so_item.litem_refno = i.litem_refno
+        )';
 
         return [implode(' AND ', $where), $params];
     }

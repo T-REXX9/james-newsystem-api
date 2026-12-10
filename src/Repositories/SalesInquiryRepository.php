@@ -1225,6 +1225,27 @@ SQL;
                 ]);
             }
 
+            // Mark converted inquiry items, as the old system did (reports rely on lsorefno).
+            $markItem = $pdo->prepare(
+                'UPDATE tblinquiry_item
+                 SET lsono = :lsono,
+                     lsorefno = :lsorefno
+                 WHERE lid = :lid
+                   AND linq_refno = :inquiry_refno'
+            );
+            foreach ($approvedItems as $item) {
+                $itemLid = (int) ($item['id'] ?? 0);
+                if ($itemLid <= 0) {
+                    continue;
+                }
+                $markItem->execute([
+                    'lsono' => $salesNo,
+                    'lsorefno' => $salesRefno,
+                    'lid' => $itemLid,
+                    'inquiry_refno' => $inquiryRefno,
+                ]);
+            }
+
             $updateInquiry = $pdo->prepare(
                 'UPDATE tblinquiry
                  SET lso_refno = :lso_refno,

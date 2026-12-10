@@ -223,6 +223,10 @@ try {
     $inquiryRepo = new App\Repositories\SalesInquiryRepository($db);
     $silverOrder = $inquiryRepo->convertToSalesOrder(900001, 0, 'SILVER-INQUIRY-REF');
     $assert((int) $silverOrder['order']['vip_applied'] === 1 && (float) $silverOrder['order']['total_to_pay'] === 900.0, 'inquiry-to-SO preserves the unused Silver discount');
+    $markedRef = (string) $pdo->query("SELECT COALESCE(lsorefno, '') FROM tblinquiry_item WHERE linq_refno = 'SILVER-INQUIRY-REF'")->fetchColumn();
+    $assert($markedRef === $silverOrder['order']['sales_refno'], 'inquiry-to-SO marks converted inquiry items with the sales order (Sales Development report)');
+    $salesDevelopment = (new App\Repositories\SalesDevelopmentReportRepository($db))->report(900001, '2026-12-01', '2026-12-31', 'not_purchase', 1, 50);
+    $assert($salesDevelopment['meta']['total'] === 0, 'converted inquiry items are excluded from the Sales Development report');
     $silverSlip = $repo->convertToDocument(900001, 0, $silverOrder['order']['sales_refno'], 'orderslip');
     $silverLedger = $customerRepo->getCustomerLedger('SILVER-INQUIRY', 'detailed', 'all', null, null, 900001);
     $assert($silverLedger['totals']['debit'] === 15900.0, 'full Silver inquiry-to-document flow bills 900 once plus the qualifier');
