@@ -127,6 +127,18 @@ final class DailyCallMonitoringController
         );
     }
 
+    public function outstandingBalances(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = $this->authenticatedMainId($body, $query);
+        if ($mainId <= 0) {
+            throw new HttpException(422, 'main_id is required');
+        }
+
+        return [
+            'balances' => (object) $this->repo->getOutstandingBalances($mainId, $this->authenticatedViewerUserId($body)),
+        ];
+    }
+
     public function ownerSnapshot(array $params = [], array $query = [], array $body = []): array
     {
         $mainId = $this->authenticatedMainId($body, $query);

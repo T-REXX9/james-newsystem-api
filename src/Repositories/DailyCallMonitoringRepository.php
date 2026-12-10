@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AccountingReadGuard;
 use App\Support\DailyCallAccessPolicy;
 use App\Support\DailyCallClaimPolicy;
 use App\Support\PostedSalesDocumentSql;
@@ -905,7 +906,7 @@ customer_universe AS (
         p.lmain_id, p.lsessionid, p.lcompany, p.lpatient_code, p.lprovince, p.lcity,
         p.lmobile, p.lphone, p.lsales_person, p.ldate_assigned, p.lsales_team,
         p.lprofile_type, p.lverification, p.lstatus, p.ldebt_type, p.ldatetime,
-p.lprice_group, p.ldeleted, p.lrefer_by, p.lencoded_by, p.ldatereg, 0 AS posted_sales_customer_missing
+p.lprice_group, p.ldeleted, p.lrefer_by, p.lencoded_by, p.ldatereg, p.lterms, 0 AS posted_sales_customer_missing
     FROM tblpatient p
     WHERE p.lmain_id = :customer_universe_main_id
       AND COALESCE(p.ldeleted, 0) = 0
@@ -920,7 +921,7 @@ p.lprice_group, p.ldeleted, p.lrefer_by, p.lencoded_by, p.ldatereg, 0 AS posted_
         '' AS lphone, '' AS lsales_person, NULL AS ldate_assigned,
         0 AS lsales_team, '' AS lprofile_type, '' AS lverification, 1 AS lstatus,
         'Good' AS ldebt_type, '' AS ldatetime, '' AS lprice_group, 0 AS ldeleted,
-'' AS lrefer_by, 0 AS lencoded_by, NULL AS ldatereg,
+'' AS lrefer_by, 0 AS lencoded_by, NULL AS ldatereg, '' AS lterms,
         1 AS posted_sales_customer_missing
     FROM sales_report_current_month sales
     LEFT JOIN tblpatient live_customer
@@ -1094,6 +1095,7 @@ CASE
     COALESCE(latest_sales_report.source_label, '') AS latest_sales_report_source,
     latest_sales_report.created_at AS latest_sales_report_at,
     COALESCE(p.lprice_group, '') AS price_group,
+    COALESCE(p.lterms, '') AS terms,
     CASE
         WHEN ledger_summary.first_purchase_date_raw IS NULL AND txn_summary.first_purchase_date_raw IS NULL THEN sales_report_current_month.first_sale_date
         WHEN ledger_summary.first_purchase_date_raw IS NULL THEN txn_summary.first_purchase_date_raw
@@ -1514,6 +1516,7 @@ SQL;
                 'latest_sales_report_at' => (string) ($row['latest_sales_report_at'] ?? ''),
                 'priceGroup' => (string) ($row['price_group'] ?? ''),
                 'price_group' => (string) ($row['price_group'] ?? ''),
+                'terms' => $this->cleanDisplayText($row['terms'] ?? '', ''),
                 'firstPurchaseDate' => $this->formatDateText($firstPurchaseDate),
                 'first_purchase_date_raw' => $firstPurchaseDate,
                 'lastPurchaseDate' => $this->formatDateText($rawDate),
@@ -1572,6 +1575,61 @@ SQL;
                 'count' => count($items),
             ],
         ];
+    }
+
+    /**
+     * Ledger balance (debit - credit) per customer, using the same read guard
+     * as the Customer Database balance so both screens show the same amount.
+     * Kept out of the master-list query because the guard adds ~1s; the
+     * Daily Call list loads these in parallel. Scoped like the master list:
+     * sales agents only receive their own / their team's customers.
+     *
+     * @return array<string, float>
+     */
+    public function getOutstandingBalances(int $mainId, ?int $viewerUserId = null): array
+    {
+        $ledgerGuard = AccountingReadGuard::ledger('l');
+        $params = ['main_id' => (string) $mainId];
+        $viewerScopeSql = '';
+        $viewerAssignmentId = $this->resolveViewerAssignmentId($mainId, $viewerUserId);
+        if ($viewerAssignmentId !== null) {
+            $viewerScopeSql = "AND l.lcustomerid IN (
+    SELECT p.lsessionid
+    FROM tblpatient p
+    WHERE p.lmain_id = :customer_main_id
+      AND COALESCE(p.ldeleted, 0) = 0
+      AND (
+        CAST(COALESCE(p.lsales_person, 0) AS SIGNED) = :viewer_user_id
+        OR (
+            CAST(COALESCE(p.lsales_team, 0) AS SIGNED) > 0
+            AND CAST(COALESCE(p.lsales_team, 0) AS SIGNED) = (
+                SELECT CAST(COALESCE(lteam, 0) AS SIGNED) FROM tblaccount WHERE lid = :viewer_team_user_id LIMIT 1
+            )
+        )
+      )
+)";
+            $params['customer_main_id'] = $mainId;
+            $params['viewer_user_id'] = $viewerAssignmentId;
+            $params['viewer_team_user_id'] = $viewerAssignmentId;
+        }
+        $sql = <<<SQL
+SELECT l.lcustomerid AS customer_id,
+       SUM(COALESCE(l.ldebit, 0)) - SUM(COALESCE(l.lcredit, 0)) AS balance
+FROM tblledger l
+WHERE l.lmainid = :main_id
+  AND COALESCE(l.lcustomerid, '') <> ''
+  {$viewerScopeSql}
+  AND {$ledgerGuard}
+GROUP BY l.lcustomerid
+SQL;
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->execute($params);
+
+        $balances = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $balances[(string) $row['customer_id']] = round((float) ($row['balance'] ?? 0), 2);
+        }
+        return $balances;
     }
 
     /** @return array<int, array<string, mixed>> */
