@@ -86,7 +86,8 @@ final class SalesReturnRepository
                     COALESCE(linvoice_no, "") AS doc_no,
                     COALESCE(lsales_refno, "") AS sales_refno,
                     COALESCE(lcancel, 0) AS cancel_flag,
-                    COALESCE(lstatus, "") AS status
+                    COALESCE(lstatus, "") AS status,
+                    COALESCE(lcustomerid, "") AS contact_id
                  FROM tbldelivery_receipt
                  WHERE lrefno = :refno
                    AND lmain_id = :main_id
@@ -99,7 +100,8 @@ final class SalesReturnRepository
                     COALESCE(linvoice_no, "") AS doc_no,
                     COALESCE(lsales_refno, "") AS sales_refno,
                     COALESCE(lcancel_invoice, 0) AS cancel_flag,
-                    COALESCE(lstatus, "") AS status
+                    COALESCE(lstatus, "") AS status,
+                    COALESCE(lcustomerid, "") AS contact_id
                  FROM tblinvoice_list
                  WHERE lrefno = :refno
                    AND lmain_id = :main_id
@@ -124,7 +126,31 @@ final class SalesReturnRepository
             'sales_refno' => (string) ($row['sales_refno'] ?? ''),
             'is_cancelled' => (int) ($row['cancel_flag'] ?? 0) === 1 || strtolower($status) === 'cancelled',
             'status' => $status,
+            'contact_id' => trim((string) ($row['contact_id'] ?? '')),
         ];
+    }
+
+    /**
+     * Case 189: a sales return needs an order ref # (DR/Invoice) of the same
+     * customer. Checked before a credit memo number is taken.
+     */
+    private function assertOrderReference(\PDO $pdo, int $mainId, string $type, string $refno, string $customerId): array
+    {
+        $refno = trim($refno);
+        $typeKey = strtolower(trim($type));
+        if ($refno === '' || $typeKey === '' || $typeKey === 'no reference') {
+            throw new RuntimeException('Select the order ref # (DR/Invoice) for this sales return. A sales return cannot be accepted without an order ref #.');
+        }
+        $source = $this->getSourceDocumentState($pdo, $mainId, $type, $refno);
+        if ($source === null) {
+            throw new RuntimeException('The selected order ref # was not found.');
+        }
+        $customerId = trim($customerId);
+        if ($source['contact_id'] !== '' && $customerId !== '' && $source['contact_id'] !== $customerId) {
+            throw new RuntimeException('The customer must be the same as the customer of order ref # ' . ($source['doc_no'] ?: $refno) . '.');
+        }
+
+        return $source;
     }
 
     private function assertSourceDocumentAllowsStockReturn(\PDO $pdo, int $mainId, string $type, string $refno): void
@@ -355,7 +381,14 @@ SQL;
         $pdo->beginTransaction();
         try {
             $refno = $this->generateRefno();
-            // Case 189: check the incident report before a credit memo number is taken.
+            // Case 189: check the order ref # and incident report before a credit memo number is taken.
+            $this->assertOrderReference(
+                $pdo,
+                $mainId,
+                trim((string) ($payload['type'] ?? '')),
+                (string) ($payload['invoice_refno'] ?? ''),
+                trim((string) ($payload['customer_id'] ?? ''))
+            );
             $incidentLinks->assertCanLink(
                 $pdo,
                 $mainId,
@@ -453,6 +486,23 @@ SQL);
     public function update(int $mainId, string $refno, array $payload, int $userId = 0): array
     {
         $current = $this->ensurePendingStatus($mainId, $refno);
+
+        // Case 189: the order ref # cannot be removed, and the customer must match it.
+        if (array_intersect(['type', 'invoice_refno', 'customer_id'], array_keys($payload)) !== []) {
+            $nextType = array_key_exists('type', $payload) ? trim((string) $payload['type']) : trim((string) ($current['ltype'] ?? ''));
+            $nextRefno = array_key_exists('invoice_refno', $payload) ? trim((string) $payload['invoice_refno']) : trim((string) ($current['linvoice_refno'] ?? ''));
+            $hadReference = trim((string) ($current['linvoice_refno'] ?? '')) !== ''
+                && strcasecmp(trim((string) ($current['ltype'] ?? '')), 'No Reference') !== 0;
+            if ($hadReference || ($nextRefno !== '' && strcasecmp($nextType, 'No Reference') !== 0)) {
+                $this->assertOrderReference(
+                    $this->db->pdo(),
+                    $mainId,
+                    $nextType,
+                    $nextRefno,
+                    array_key_exists('customer_id', $payload) ? trim((string) $payload['customer_id']) : trim((string) ($current['lcustomer'] ?? ''))
+                );
+            }
+        }
 
         // Case 189: an empty value keeps the current link (older returns have none yet).
         if (trim((string) ($payload['incident_report_id'] ?? '')) !== '') {
@@ -866,7 +916,14 @@ SQL);
             if (strtolower(trim((string) ($cm['lstatus'] ?? ''))) === 'posted') {
                 throw new RuntimeException('Credit memo is already posted');
             }
-            // Case 189: all issues must be reported in an incident report first.
+            // Case 189: no sales return without an order ref # and an incident report.
+            $this->assertOrderReference(
+                $pdo,
+                $mainId,
+                trim((string) ($cm['ltype'] ?? '')),
+                (string) ($cm['linvoice_refno'] ?? ''),
+                trim((string) ($cm['lcustomer'] ?? ''))
+            );
             $incidentLinks->assertLinkedForPosting($pdo, $mainId, $refno, trim((string) ($cm['lcustomer'] ?? '')));
 
             $sourceType = strtoupper(trim((string) ($cm['ltype'] ?? ''))) === 'OR' ? 'OR' : 'INVOICE';

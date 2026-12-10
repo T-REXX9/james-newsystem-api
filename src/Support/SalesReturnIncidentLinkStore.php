@@ -77,6 +77,7 @@ SQL);
             }
             $seen[$id] = true;
             $transactionNumbers = [];
+            $orders = [];
             $decoded = json_decode((string) ($row['related_transactions'] ?? ''), true);
             if (is_array($decoded)) {
                 foreach ($decoded as $transaction) {
@@ -88,6 +89,13 @@ SQL);
                         if ($value !== '') {
                             $transactionNumbers[] = $value;
                         }
+                    }
+                    $orderNumber = trim((string) ($transaction['transaction_number'] ?? $transaction['transaction_id'] ?? ''));
+                    if ($orderNumber !== '') {
+                        $orders[] = [
+                            'number' => $orderNumber,
+                            'date' => substr(trim((string) ($transaction['transaction_date'] ?? '')), 0, 10),
+                        ];
                     }
                 }
             }
@@ -102,6 +110,7 @@ SQL);
                 'item_code' => (string) $row['item_code'],
                 'item_description' => (string) $row['item_description'],
                 'transaction_numbers' => array_values(array_unique($transactionNumbers)),
+                'orders' => $orders,
             ];
         }
 
