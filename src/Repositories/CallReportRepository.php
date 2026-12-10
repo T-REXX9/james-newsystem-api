@@ -383,6 +383,40 @@ final class CallReportRepository
             ];
         }
 
+        // Case 132: the Do Not Call reason lives on the flag, so show it here even
+        // when no matching Call Report message was saved (e.g. the customer was
+        // already blacklisted, which blocks new messages).
+        $doNotCallFlag = $this->fetchDoNotCallFlag($mainId, $contactId);
+        if ($doNotCallFlag !== null) {
+            $doNotCallBody = "Do Not Call\nReason: " . trim((string) ($doNotCallFlag['reason'] ?? ''));
+            $alreadyLogged = false;
+            foreach ($messages as $message) {
+                if (trim((string) ($message['body'] ?? '')) === $doNotCallBody) {
+                    $alreadyLogged = true;
+                    break;
+                }
+            }
+            if (!$alreadyLogged) {
+                $authorId = (string) ($doNotCallFlag['marked_by'] ?? '');
+                $messages[] = [
+                    'id' => 'do-not-call:' . $contactId,
+                    'thread_id' => '',
+                    'contact_id' => $contactId,
+                    'kind' => 'staff_comment',
+                    'sender_user_id' => $authorId,
+                    'sender_name' => (string) ($doNotCallFlag['marked_by_name'] ?? 'Master User'),
+                    'sender_role' => 'master',
+                    'body' => $doNotCallBody,
+                    'attachment_url' => null,
+                    'attachment_mime' => null,
+                    'created_at' => (string) ($doNotCallFlag['marked_at'] ?? ''),
+                    'is_from_current_user' => $authorId !== '' && (int) $authorId === $viewerUserId,
+                    'is_from_master' => true,
+                    'replyable' => false,
+                ];
+            }
+        }
+
         usort($messages, static function (array $left, array $right): int {
             $timeCmp = strcmp((string) ($left['created_at'] ?? ''), (string) ($right['created_at'] ?? ''));
             if ($timeCmp !== 0) {
@@ -1528,6 +1562,26 @@ SQL;
         } catch (\Throwable) {
             // Existing sales reports remain readable on accounts without the merge migration.
             return [];
+        }
+    }
+
+    private function fetchDoNotCallFlag(int $mainId, string $contactId): ?array
+    {
+        try {
+            $stmt = $this->db->pdo()->prepare(
+                'SELECT flag.reason, flag.marked_by, flag.marked_at,
+                        COALESCE(NULLIF(TRIM(CONCAT(COALESCE(marker.lfname, \'\'), \' \', COALESCE(marker.llname, \'\'))), \'\'), \'Master User\') AS marked_by_name
+                 FROM daily_call_do_not_contact_flags flag
+                 LEFT JOIN tblaccount marker ON marker.lid = flag.marked_by
+                 WHERE flag.main_id = :main_id AND flag.contact_id = :contact_id
+                 LIMIT 1'
+            );
+            $stmt->execute(['main_id' => $mainId, 'contact_id' => $contactId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            return is_array($row) && trim((string) ($row['reason'] ?? '')) !== '' ? $row : null;
+        } catch (\Throwable) {
+            // Call Reports stay readable on accounts without the Do Not Call table.
+            return null;
         }
     }
 
