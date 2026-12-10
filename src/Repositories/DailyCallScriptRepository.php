@@ -9,10 +9,10 @@ use PDO;
 
 final class DailyCallScriptRepository
 {
-    /** Allowed purchase colors per Daily Call list. Prospects never have purchases, so they get one script. */
+    /** Allowed purchase colors per Daily Call list. Recovery and prospects get one script for the whole list. */
     public const SLOTS = [
         'priority' => ['green', 'yellow', 'purple', 'white'],
-        'recovery' => ['green', 'yellow', 'purple', 'white'],
+        'recovery' => ['all'],
         'verified' => ['all'],
         'unverified' => ['all'],
     ];
