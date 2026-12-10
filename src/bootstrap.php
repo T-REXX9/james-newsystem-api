@@ -1546,6 +1546,9 @@ function app_router(): Router
     $router->patch('/api/v1/server-maintenance/automatic-backup', $requireMasterUser([$serverMaintenanceController, 'updateAutomaticBackup']));
     $router->get('/api/v1/server-maintenance/backup-destinations', $requireBearerAuthWithClaims([$serverMaintenanceController, 'listBackupDestinations']));
     $router->post('/api/v1/server-maintenance/automatic-backup/run', $requireMasterUser([$serverMaintenanceController, 'runAutomaticBackup']));
+    $router->post('/api/v1/server-maintenance/google-drive/connect', $requireMasterUser([$serverMaintenanceController, 'startGoogleDriveConnect']));
+    $router->post('/api/v1/server-maintenance/google-drive/connect/poll', $requireMasterUser([$serverMaintenanceController, 'pollGoogleDriveConnect']));
+    $router->delete('/api/v1/server-maintenance/google-drive', $requireMasterUser([$serverMaintenanceController, 'disconnectGoogleDrive']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads', $requireMasterUser([$serverMaintenanceController, 'createCorporateDumpUpload']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/chunks', $requireMasterUser([$serverMaintenanceController, 'appendCorporateDumpChunk']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/import', $requireMasterUser([$serverMaintenanceController, 'importCorporateDumpUpload']));
@@ -1588,6 +1591,3 @@ function app_router(): Router
 
     return $router;
 }
-    $router->post('/api/v1/server-maintenance/google-drive/connect', $requireMasterUser([$serverMaintenanceController, 'startGoogleDriveConnect']));
-    $router->post('/api/v1/server-maintenance/google-drive/connect/poll', $requireMasterUser([$serverMaintenanceController, 'pollGoogleDriveConnect']));
-    $router->delete('/api/v1/server-maintenance/google-drive', $requireMasterUser([$serverMaintenanceController, 'disconnectGoogleDrive']));
