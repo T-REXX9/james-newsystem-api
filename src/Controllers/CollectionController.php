@@ -263,6 +263,46 @@ final class CollectionController
         return $this->repo->postCollectionItems($refno, $itemIds, $mainId, $userId);
     }
 
+    public function bookmark(array $params, array $query = [], array $body = []): array
+    {
+        [$refno, $mainId, $userId] = $this->bookmarkScope($params, $body);
+        return [
+            'collection_refno' => $refno,
+            'item_id' => $this->repo->getCollectionBookmark($mainId, $userId, $refno),
+        ];
+    }
+
+    public function setBookmark(array $params, array $query = [], array $body = []): array
+    {
+        [$refno, $mainId, $userId] = $this->bookmarkScope($params, $body);
+        $rawItemId = $body['item_id'] ?? null;
+        $itemId = $rawItemId === null || $rawItemId === '' ? null : (int) $rawItemId;
+        if ($itemId !== null && $itemId <= 0) {
+            throw new HttpException(422, 'item_id must be a payment line id or null');
+        }
+
+        try {
+            $saved = $this->repo->setCollectionBookmark($mainId, $userId, $refno, $itemId);
+        } catch (\RuntimeException $error) {
+            throw new HttpException(404, $error->getMessage());
+        }
+
+        return ['collection_refno' => $refno, 'item_id' => $saved];
+    }
+
+    /** @return array{0: string, 1: int, 2: int} */
+    private function bookmarkScope(array $params, array $body): array
+    {
+        $refno = trim((string) ($params['collectionRefno'] ?? ''));
+        $claims = is_array($body['__auth_claims'] ?? null) ? $body['__auth_claims'] : [];
+        $mainId = (int) ($claims['main_userid'] ?? 0);
+        $userId = (int) ($claims['sub'] ?? 0);
+        if ($refno === '' || $mainId <= 0 || $userId <= 0) {
+            throw new HttpException(422, 'collectionRefno and an authenticated user are required');
+        }
+        return [$refno, $mainId, $userId];
+    }
+
     public function approverLogs(array $params, array $query = [], array $body = []): array
     {
         $refno = (string) ($params['collectionRefno'] ?? '');

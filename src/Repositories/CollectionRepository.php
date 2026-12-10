@@ -11,8 +11,75 @@ use RuntimeException;
 
 final class CollectionRepository
 {
+    private const BOOKMARK_MIGRATION_FILE = __DIR__ . '/../../migrations/094_daily_collection_bookmarks.sql';
+    private static bool $bookmarkTableReady = false;
+
     public function __construct(private readonly Database $db)
     {
+    }
+
+    public function getCollectionBookmark(int $mainId, int $userId, string $refno): ?int
+    {
+        $this->ensureBookmarkTable();
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT item_id FROM daily_collection_bookmarks
+             WHERE main_id = :main_id AND user_id = :user_id AND collection_refno = :refno
+             LIMIT 1'
+        );
+        $stmt->execute(['main_id' => $mainId, 'user_id' => $userId, 'refno' => $refno]);
+        $itemId = $stmt->fetchColumn();
+        return $itemId === false ? null : (int) $itemId;
+    }
+
+    public function setCollectionBookmark(int $mainId, int $userId, string $refno, ?int $itemId): ?int
+    {
+        $this->ensureBookmarkTable();
+        $pdo = $this->db->pdo();
+        if ($itemId === null) {
+            $stmt = $pdo->prepare(
+                'DELETE FROM daily_collection_bookmarks
+                 WHERE main_id = :main_id AND user_id = :user_id AND collection_refno = :refno'
+            );
+            $stmt->execute(['main_id' => $mainId, 'user_id' => $userId, 'refno' => $refno]);
+            return null;
+        }
+
+        $item = $this->findCollectionItemForMain($itemId, $mainId);
+        if ($item === null || (string) ($item['lrefno'] ?? '') !== $refno) {
+            throw new RuntimeException('Payment line not found in this collection report');
+        }
+
+        $stmt = $pdo->prepare(
+            'INSERT INTO daily_collection_bookmarks (main_id, user_id, collection_refno, item_id, updated_at)
+             VALUES (:main_id, :user_id, :refno, :item_id, CURRENT_TIMESTAMP)
+             ON DUPLICATE KEY UPDATE item_id = VALUES(item_id), updated_at = CURRENT_TIMESTAMP'
+        );
+        $stmt->execute(['main_id' => $mainId, 'user_id' => $userId, 'refno' => $refno, 'item_id' => $itemId]);
+        return $itemId;
+    }
+
+    private function ensureBookmarkTable(): void
+    {
+        if (self::$bookmarkTableReady) {
+            return;
+        }
+        $pdo = $this->db->pdo();
+        $stmt = $pdo->query(
+            "SELECT COUNT(*) FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'daily_collection_bookmarks'"
+        );
+        if ((int) ($stmt !== false ? $stmt->fetchColumn() : 0) === 0) {
+            $sql = is_readable(self::BOOKMARK_MIGRATION_FILE) ? (string) file_get_contents(self::BOOKMARK_MIGRATION_FILE) : '';
+            $sql = (string) preg_replace('/^\s*--.*$/m', '', $sql);
+            foreach (array_filter(array_map('trim', explode(';', $sql))) as $statement) {
+                try {
+                    $pdo->exec($statement);
+                } catch (\Throwable $e) {
+                    // Another request may have created it first.
+                }
+            }
+        }
+        self::$bookmarkTableReady = true;
     }
 
     public function listCollections(

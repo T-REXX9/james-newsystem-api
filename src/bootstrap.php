@@ -1037,6 +1037,8 @@ function app_router(): Router
 
         $body['main_id'] = $mainId;
         $query['main_id'] = (string) $mainId;
+    $router->get('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'bookmark'], 'Daily Collection Entry'));
+    $router->patch('/api/v1/collections/{collectionRefno}/bookmark', $requireViewAuth([$collectionController, 'setBookmark'], 'Daily Collection Entry'));
         $body['user_id'] = (int) ($claims['sub'] ?? 0);
         $permissionMiddleware->assertActionPermission($claims, 'edit', 'Daily Collection Entry');
 
