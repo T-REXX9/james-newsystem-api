@@ -84,6 +84,10 @@ final class StaffActivityBuilder
             }
 
             $points[] = strtotime($at);
+            if ($kind === 'view' && trim((string) ($event['refno'] ?? '')) === '' && trim((string) ($event['detail'] ?? '')) === '') {
+                // Background page load (no record, no search): proves activity but is not shown or counted.
+                continue;
+            }
             if (isset($counts[$kind])) {
                 $counts[$kind]++;
             }

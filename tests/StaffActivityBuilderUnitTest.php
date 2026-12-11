@@ -78,6 +78,26 @@ $tests = [
         ])[0]['summary'];
         return $s['call_count'] === 2 && $s['call_seconds'] === 130;
     },
+    'bare_views_dropped' => static function (): bool {
+        $day = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'view', 'Team'),
+            ev('2026-12-10 09:00:01', 'view', 'Team', '', '  ', ' '),
+            ev('2026-12-10 09:00:02', 'view', 'Team'),
+            ev('2026-12-10 09:00:03', 'view', 'Team', '', 'C-1'),
+        ])[0];
+        return $day['summary']['view_count'] === 1
+            && count($day['events']) === 1
+            && $day['events'][0]['kind'] === 'views'
+            && $day['events'][0]['count'] === 1;
+    },
+    'bare_views_still_cover_idle' => static function (): bool {
+        $days = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'page', 'Invoice'),
+            ev('2026-12-10 09:40:00', 'view', 'Team'),
+            ev('2026-12-10 10:20:00', 'action', 'Invoice', 'Create', 'R1'),
+        ]);
+        return $days[0]['summary']['idle_gaps'] === [] && $days[0]['summary']['view_count'] === 0;
+    },
 ];
 
 $failed = 0;
