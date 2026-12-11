@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/Services/StaffActivityBuilder.php';
+
+use App\Services\StaffActivityBuilder;
+
+function ev(string $at, string $kind, string $page = '', string $action = '', string $refno = '', string $detail = ''): array
+{
+    return ['at' => $at, 'kind' => $kind, 'page' => $page, 'action' => $action, 'refno' => $refno, 'detail' => $detail];
+}
+
+$tests = [
+    'empty_input_returns_no_days' => static fn (): bool => StaffActivityBuilder::build([]) === [],
+    'gap_of_50_min_is_idle' => static function (): bool {
+        $days = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'page', 'Invoice'),
+            ev('2026-12-10 09:50:00', 'action', 'Invoice', 'Create', 'R1'),
+        ]);
+        return count($days) === 1 && ($days[0]['summary']['idle_gaps'][0]['minutes'] ?? null) === 50;
+    },
+    'slots_fill_gap' => static function (): bool {
+        $events = [ev('2026-12-10 09:00:00', 'page', 'Invoice')];
+        for ($m = 5; $m <= 45; $m += 5) {
+            $events[] = ev(sprintf('2026-12-10 09:%02d:00', $m), 'slot');
+        }
+        $events[] = ev('2026-12-10 09:50:00', 'action', 'Invoice', 'Create', 'R1');
+        $s = StaffActivityBuilder::build($events)[0]['summary'];
+        return $s['idle_gaps'] === [] && $s['active_minutes'] === 45;
+    },
+    'gap_of_44_min_not_idle' => static function (): bool {
+        $days = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'page', 'Invoice'),
+            ev('2026-12-10 09:44:00', 'page', 'Invoice'),
+        ]);
+        return $days[0]['summary']['idle_gaps'] === [];
+    },
+    'gap_does_not_cross_midnight' => static function (): bool {
+        $days = StaffActivityBuilder::build([
+            ev('2026-12-10 23:30:00', 'page', 'Invoice'),
+            ev('2026-12-11 00:40:00', 'page', 'Invoice'),
+        ]);
+        return count($days) === 2
+            && $days[0]['date'] === '2026-12-11'
+            && $days[0]['summary']['idle_gaps'] === []
+            && $days[1]['summary']['idle_gaps'] === [];
+    },
+    'counts_split' => static function (): bool {
+        $s = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'page', 'A'),
+            ev('2026-12-10 09:01:00', 'page', 'B'),
+            ev('2026-12-10 09:02:00', 'page', 'C'),
+            ev('2026-12-10 09:03:00', 'action', 'A', 'Update', 'R1'),
+            ev('2026-12-10 09:04:00', 'action', 'A', 'Delete', 'R2'),
+        ])[0]['summary'];
+        return $s['page_count'] === 3 && $s['action_count'] === 2;
+    },
+    'describe_generic' => static fn (): bool => StaffActivityBuilder::describeAction('Invoice', 'Create', '') === 'Created Invoice record'
+        && StaffActivityBuilder::describeAction('Invoice', ' update ', 'R1') === 'Updated Invoice record'
+        && StaffActivityBuilder::describeAction('Invoice', ' Approve ', 'R1') === 'Approve',
+    'views_collapse_per_page' => static function (): bool {
+        $events = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'view', 'Customer Database', '', 'C1', 'q1'),
+            ev('2026-12-10 09:01:00', 'view', 'Customer Database', '', 'C2', 'q2'),
+            ev('2026-12-10 09:02:00', 'view', 'Customer Database', '', 'C3', 'q3'),
+            ev('2026-12-10 09:03:00', 'action', 'Customer Database', 'Update', 'C3'),
+        ])[0]['events'];
+        return count($events) === 2
+            && $events[0]['kind'] === 'views' && $events[0]['count'] === 3
+            && $events[0]['to'] === '2026-12-10 09:02:00' && count($events[0]['items']) === 3
+            && $events[1]['kind'] === 'action' && $events[1]['label'] === 'Updated Customer Database record';
+    },
+    'call_counts' => static function (): bool {
+        $s = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'call', '', 'out', '0917', '60'),
+            ev('2026-12-10 09:10:00', 'call', '', 'in', '0918', '70'),
+        ])[0]['summary'];
+        return $s['call_count'] === 2 && $s['call_seconds'] === 130;
+    },
+];
+
+$failed = 0;
+foreach ($tests as $name => $test) {
+    if (!$test()) {
+        $failed++;
+        fwrite(STDERR, "FAIL: {$name}\n");
+    }
+}
+$total = count($tests);
+if ($failed > 0) {
+    fwrite(STDERR, "Staff activity builder: " . ($total - $failed) . "/{$total} passed\n");
+    exit(1);
+}
+echo "Staff activity builder: {$total}/{$total} passed\n";
