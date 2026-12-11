@@ -174,7 +174,7 @@ final class ReadActivityRecorder
             $parts[] = $from . '–' . $to;
         }
 
-        // Values are capped above, so this stays within the column (no multibyte split).
+        // Values are capped above (in bytes), so this stays within the column.
         return implode(' · ', $parts);
     }
 
@@ -183,12 +183,22 @@ final class ReadActivityRecorder
         return is_scalar($value) ? trim((string) $value) : '';
     }
 
-    /** Printable ASCII only (no mbstring on prod), cut to $max bytes. */
+    /**
+     * Valid UTF-8 kept (e.g. "Peñaflor"); invalid bytes dropped. Cut to $max
+     * bytes without splitting a character. No mbstring on prod.
+     */
     private static function clean(string $value, int $max): string
     {
-        $value = preg_replace('/[\x80-\xFF]+/', '', $value) ?? '';
+        if (preg_match('//u', $value) !== 1) {
+            $value = preg_replace('/[\x80-\xFF]+/', '', $value) ?? '';
+        }
         $value = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $value) ?? '';
+        $value = substr(trim($value), 0, $max);
+        // A cut inside a multibyte character leaves 1-3 dangling bytes.
+        for ($i = 0; $i < 3 && $value !== '' && preg_match('//u', $value) !== 1; $i++) {
+            $value = substr($value, 0, -1);
+        }
 
-        return trim(substr(trim($value), 0, $max));
+        return trim($value);
     }
 }

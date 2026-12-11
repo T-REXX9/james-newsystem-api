@@ -103,9 +103,20 @@ try {
     $recorder->record('GET', '/api/v1/brand-new-things/{id}', ['id' => "R\u{00e9}f-1"], ['search' => "Caf\u{00e9}\nX" . str_repeat('y', 400)]);
     $logged = $rows();
     $check('page_falls_back_to_title_case', ($logged[0]['page'] ?? '') === 'Brand New Things');
-    $check('ref_is_ascii', ($logged[0]['record_ref'] ?? '') === 'Rf-1');
+    $check('ref_keeps_utf8', ($logged[0]['record_ref'] ?? '') === "R\u{00e9}f-1");
     $summary = (string) ($logged[0]['query_summary'] ?? '');
-    $check('summary_is_ascii_and_capped', str_starts_with($summary, "search: 'Caf X") && strlen($summary) <= 255);
+    $check('summary_keeps_utf8_and_is_capped', str_starts_with($summary, "search: 'Caf\u{00e9} X") && strlen($summary) <= 255 && preg_match('//u', $summary) === 1);
+
+    // multibyte text cut at the cap is never split; invalid UTF-8 falls back to ASCII
+    $cleanup();
+    $recorder->record('GET', '/api/v1/brand-new-things', [], ['search' => str_repeat("\u{00f1}", 200)]);
+    $recorder->record('GET', '/api/v1/brand-new-things', [], ['search' => "Pe\u{00f1}aflor"]);
+    $recorder->record('GET', '/api/v1/brand-new-things', [], ['search' => "Bad\xC3(x"]);
+    $logged = $rows();
+    $cut = (string) ($logged[0]['query_summary'] ?? '');
+    $check('cut_never_splits_multibyte', preg_match('//u', $cut) === 1 && str_starts_with($cut, "search: '\u{00f1}") && strlen($cut) <= 160);
+    $check('penaflor_kept', ($logged[1]['query_summary'] ?? '') === "search: 'Pe\u{00f1}aflor'");
+    $check('invalid_utf8_stripped', ($logged[2]['query_summary'] ?? '') === "search: 'Bad(x'");
 
     // no_token_not_logged
     $cleanup();
