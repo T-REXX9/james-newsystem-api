@@ -1023,13 +1023,13 @@ SQL;
         if ($normalizedAction === 'approve' || $normalizedAction === 'approvesales') {
             try {
                 $submitterUserId = trim((string) ($existing['order']['created_by_id'] ?? ''));
-                $salesNo = trim((string) ($existing['order']['order_no'] ?? $salesRefno));
+                $salesNo = trim((string) ($existing['order']['sales_no'] ?? ''));
                 $targetUserIds = ($submitterUserId !== '' && $submitterUserId !== '0') ? [$submitterUserId] : [];
                 $notifications = new NotificationsRepository($this->db);
                 $notifications->dispatchWorkflow([
                     'targetUserIds' => $targetUserIds,
                     'title' => 'Sales Order Approved',
-                    'message' => sprintf('Sales Order %s has been approved.', $salesNo),
+                    'message' => $salesNo !== '' ? sprintf('Sales Order %s has been approved.', $salesNo) : 'Sales Order has been approved.',
                     'type' => 'success',
                     'category' => 'notification',
                     'main_id' => (string) $mainId,

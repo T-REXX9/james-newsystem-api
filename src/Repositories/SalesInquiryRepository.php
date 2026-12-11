@@ -1339,11 +1339,12 @@ SQL;
                 'targetRoles' => ['Owner'],
                 'targetUserIds' => $targetUserIds,
                 'title' => 'Sales Inquiry Converted to Sales Order',
-                'message' => sprintf(
-                    'Sales Inquiry %s has been converted to Sales Order %s.',
-                    (string) ($inquiry['inquiry_no'] ?? $inquiryRefno),
-                    (string) ($finalConverted['order']['order_no'] ?? $salesRefno)
-                ),
+                // Only the SO number (e.g. NSO-49506) may reach the UI, never the internal refno.
+                'message' => trim(sprintf(
+                    'Sales Inquiry %s has been converted to Sales Order %s',
+                    (string) ($inquiry['inquiry_no'] ?? ''),
+                    trim((string) ($finalConverted['order']['sales_no'] ?? ''))
+                )) . '.',
                 'type' => 'info',
                 'category' => 'notification',
                 'main_id' => (string) $mainId,
