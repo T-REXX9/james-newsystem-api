@@ -936,6 +936,7 @@ function app_router(): Router
     $router->post('/api/v1/page-visits', $requireBearerAuthWithClaims([$pageActivityController, 'recordVisit']));
     $router->post('/api/v1/page-visits/heartbeat', $requireBearerAuthWithClaims([$pageActivityController, 'heartbeat']));
     $router->get('/api/v1/staff-activity/users', $requireBearerAuthWithClaims([$staffActivityController, 'users']));
+    $router->get('/api/v1/staff-activity/overview', $requireBearerAuthWithClaims([$staffActivityController, 'overview']));
     $router->get('/api/v1/staff-activity', $requireBearerAuthWithClaims([$staffActivityController, 'days']));
     $router->get('/api/v1/customer-workflows/{contactId}/inquiries', $requireBearerAuthWithClaims([$customerWorkflowController, 'inquiries']));
     $router->get('/api/v1/customer-workflows/{contactId}/returns', $requireBearerAuthWithClaims([$customerWorkflowController, 'returns']));

@@ -12,6 +12,18 @@ function ev(string $at, string $kind, string $page = '', string $action = '', st
 }
 
 $tests = [
+    'active_by_hour_counts_unique_slots' => static function (): bool {
+        $s = StaffActivityBuilder::build([
+            ev('2026-12-10 08:55:00', 'slot'),
+            ev('2026-12-10 09:00:00', 'slot'),
+            ev('2026-12-10 09:00:00', 'slot'),
+            ev('2026-12-10 09:05:00', 'slot'),
+            ev('2026-12-10 14:30:00', 'action', 'Invoice', 'Create', 'R1'),
+        ])[0]['summary'];
+        return count($s['active_by_hour']) === 24 && $s['active_by_hour'][8] === 5
+            && $s['active_by_hour'][9] === 10 && $s['active_by_hour'][14] === 0
+            && array_sum($s['active_by_hour']) === $s['active_minutes'];
+    },
     'empty_input_returns_no_days' => static fn (): bool => StaffActivityBuilder::build([]) === [],
     'gap_of_50_min_is_idle' => static function (): bool {
         $days = StaffActivityBuilder::build([

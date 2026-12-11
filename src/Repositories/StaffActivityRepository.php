@@ -47,6 +47,12 @@ final class StaffActivityRepository
         return $items;
     }
 
+    /** Database session time 'Y-m-d H:i:s', the clock every activity row is stored in. */
+    public function now(): string
+    {
+        return (string) $this->db->pdo()->query('SELECT CAST(NOW() AS CHAR)')->fetchColumn();
+    }
+
     /** True when the account is the company owner or one of its staff. */
     public function belongsToCompany(int $userId, int $mainId): bool
     {

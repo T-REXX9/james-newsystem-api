@@ -113,6 +113,58 @@ final class StaffActivityController
         return ['days' => $days, 'next_before' => $hasMore ? $oldest : null];
     }
 
+    /**
+     * One day at a glance for every active staff account (never Master User
+     * accounts): its summary and the last thing it did. Staff with no activity
+     * that day come back with summary null.
+     */
+    public function overview(array $params = [], array $query = [], array $body = []): array
+    {
+        $claims = $this->claims($body);
+        $mainId = (int) $claims['main_userid'];
+        $now = $this->repo->now();
+        $date = trim((string) ($query['date'] ?? ''));
+        $date = $date === '' ? substr($now, 0, 10) : $this->date($date, 'date');
+
+        $items = [];
+        foreach ($this->repo->staff($mainId, false) as $user) {
+            $day = StaffActivityBuilder::build($this->repo->events($mainId, (int) $user['user_id'], $date, $date))[0] ?? null;
+            $items[] = $user + [
+                'summary' => $day['summary'] ?? null,
+                'last_event' => $day === null ? null : self::lastEvent($day['events']),
+            ];
+        }
+
+        return ['date' => $date, 'server_now' => $now, 'items' => $items];
+    }
+
+    /**
+     * Newest timeline entry that is not an idle marker; a collapsed views group
+     * yields its newest view.
+     *
+     * @param list<array<string, mixed>> $events
+     * @return array<string, mixed>|null
+     */
+    private static function lastEvent(array $events): ?array
+    {
+        for ($i = count($events) - 1; $i >= 0; $i--) {
+            $event = $events[$i];
+            if (($event['kind'] ?? '') === 'idle') {
+                continue;
+            }
+            if (($event['kind'] ?? '') === 'views') {
+                $items = (array) ($event['items'] ?? []);
+                $last = end($items);
+
+                return is_array($last) ? ['kind' => 'view'] + $last : null;
+            }
+
+            return $event;
+        }
+
+        return null;
+    }
+
     /** @return array<string, mixed> */
     private function claims(array $body): array
     {
