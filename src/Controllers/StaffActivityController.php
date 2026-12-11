@@ -55,6 +55,9 @@ final class StaffActivityController
         if ($userId <= 0) {
             throw new HttpException(422, 'user_id is required');
         }
+        if (!$this->repo->belongsToCompany($userId, (int) $claims['main_userid'])) {
+            throw new HttpException(404, 'Staff account not found');
+        }
         $from = $this->date($query['date_from'] ?? '', 'date_from');
         $to = $this->date($query['date_to'] ?? '', 'date_to');
         if ($from > $to) {

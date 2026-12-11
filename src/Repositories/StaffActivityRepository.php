@@ -35,6 +35,17 @@ final class StaffActivityRepository
         return $items;
     }
 
+    /** True when the account is the company owner or one of its staff. */
+    public function belongsToCompany(int $userId, int $mainId): bool
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT 1 FROM tblaccount WHERE lid = :uid AND (lid = :main1 OR lmother_id = :main2) LIMIT 1'
+        );
+        $stmt->execute(['uid' => $userId, 'main1' => $mainId, 'main2' => $mainId]);
+
+        return $stmt->fetchColumn() !== false;
+    }
+
     /**
      * Distinct days with any activity in [from 00:00:00, to 23:59:59], newest first.
      *
