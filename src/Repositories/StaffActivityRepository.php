@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Services\StaffActivityLinkResolver;
 use PDO;
 
 final class StaffActivityRepository
@@ -121,28 +122,32 @@ final class StaffActivityRepository
         $sql = "
             SELECT CAST(opened_at AS CHAR) $c AS at,
                    IF(kind = 'print', 'print', 'page') $c AS kind,
-                   CAST(page_label AS CHAR) $c AS page, '' $c AS action, '' $c AS refno, '' $c AS detail, '' $c AS route
+                   CAST(page_label AS CHAR) $c AS page, '' $c AS action, '' $c AS refno, '' $c AS detail, '' $c AS route,
+                   '' $c AS target_route, '' $c AS target_refs
               FROM tblpage_visit
               WHERE main_id = :m1 AND user_id = :u1 AND opened_at BETWEEN :f1 AND :t1
             UNION ALL
-            SELECT CAST(slot_start AS CHAR) $c, 'slot' $c, CAST(module_id AS CHAR) $c, '' $c, '' $c, '' $c, '' $c
+            SELECT CAST(slot_start AS CHAR) $c, 'slot' $c, CAST(module_id AS CHAR) $c, '' $c, '' $c, '' $c, '' $c, '' $c, '' $c
               FROM tblstaff_active_slot
               WHERE main_id = :m2 AND user_id = :u2 AND slot_start BETWEEN :f2 AND :t2
             UNION ALL
             SELECT CAST(`at` AS CHAR) $c, 'view' $c, CAST(page AS CHAR) $c, '' $c,
                    CAST(COALESCE(record_ref, '') AS CHAR) $c, CAST(COALESCE(query_summary, '') AS CHAR) $c,
-                   CAST(COALESCE(route, '') AS CHAR) $c
+                   CAST(COALESCE(route, '') AS CHAR) $c, CAST(COALESCE(route, '') AS CHAR) $c, '' $c
               FROM tblstaff_request_log
               WHERE main_id = :m3 AND user_id = :u3 AND `at` BETWEEN :f3 AND :t3
             UNION ALL
             SELECT CAST(ldatetime AS CHAR) $c, 'action' $c,
                    CONVERT(COALESCE(lpage, '') USING utf8mb4) $c, CONVERT(COALESCE(laction, '') USING utf8mb4) $c,
-                   CONVERT(COALESCE(lrefno, '') USING utf8mb4) $c, CONVERT(COALESCE(lreason, '') USING utf8mb4) $c, '' $c
+                   CONVERT(COALESCE(lrefno, '') USING utf8mb4) $c, CONVERT(COALESCE(lreason, '') USING utf8mb4) $c, '' $c,
+                   COALESCE(target.route, '') $c, COALESCE(target.refs, '') $c
               FROM tblaudit_trail
+              LEFT JOIN tblaudit_target target ON target.audit_id = tblaudit_trail.lid
               WHERE lmain_id = :m4 AND luser_id = :u4 AND ldatetime BETWEEN :f4 AND :t4
             UNION ALL
             SELECT CAST(DATE_ADD(lcall_timestamp, INTERVAL $off SECOND) AS CHAR) $c, 'call' $c, '' $c, CAST(ldirection AS CHAR) $c,
-                   CAST(lphone_number AS CHAR) $c, CAST(lduration_seconds AS CHAR) $c, '' $c
+                   CAST(lphone_number AS CHAR) $c, CAST(lduration_seconds AS CHAR) $c, '' $c,
+                   '' $c, CAST(JSON_OBJECT('customer', COALESCE(lcustomer_id, '')) AS CHAR) $c
               FROM tblcall_logs_v2
               WHERE lagent_id = :u5
                 AND lcall_timestamp BETWEEN DATE_SUB(:f5, INTERVAL $off SECOND) AND DATE_SUB(:t5, INTERVAL $off SECOND)
@@ -150,7 +155,10 @@ final class StaffActivityRepository
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($this->bind($mainId, $userId, $from . ' 00:00:00', $to . ' 23:59:59'));
 
-        return $this->resolveDocumentIds($mainId, $this->labelCustomerViews($mainId, $stmt->fetchAll(PDO::FETCH_ASSOC)));
+        $events = $this->resolveDocumentIds($mainId, $this->labelCustomerViews($mainId, $stmt->fetchAll(PDO::FETCH_ASSOC)));
+
+        // Where each entry leads: exact record, tab and item (Call Report message, payment line…).
+        return (new StaffActivityLinkResolver($this->db->pdo()))->resolve($mainId, $userId, $events);
     }
 
     /**

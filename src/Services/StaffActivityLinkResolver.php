@@ -1,0 +1,600 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use PDO;
+use Throwable;
+
+/**
+ * Staff Activity (case 193): where each timeline entry leads — the exact page,
+ * record, tab and item (a Call Report message, an incident report, a payment
+ * line), so clicking an entry lands where the staff member did the work.
+ *
+ * Adds `link` = {tab, payload} to events it can place. Entries it cannot place
+ * keep no link; the frontend then falls back to its document-number links.
+ *
+ * Inputs per event: kind, at, page, action, refno, detail, plus
+ * `target_route`/`target_refs` (tblaudit_target, recorded since this shipped,
+ * or the request-log route for views). Older entries without a target are
+ * placed from refno/detail, and sub-records (a message, a payment line) are
+ * matched by the same staff member within the same minute.
+ */
+final class StaffActivityLinkResolver
+{
+    public const DAILY_CALL = 'home';
+    public const CUSTOMER_DATABASE = 'sales-database-customer-database';
+    public const COLLECTION = 'accounting-transactions-daily-collection-entry';
+    public const PRODUCT = 'warehouse-inventory-product-database';
+    public const PAYMENT_TERMS = 'maintenance-customer-payment-terms';
+    public const SERVER_MAINTENANCE = 'maintenance-profile-server-maintenance';
+
+    /** @var array<string, array<string, string>> lookup cache: kind => id => value */
+    private array $cache = [];
+
+    public function __construct(private readonly PDO $pdo)
+    {
+    }
+
+    /**
+     * @param list<array<string, mixed>> $events
+     * @return list<array<string, mixed>>
+     */
+    public function resolve(int $mainId, int $userId, array $events): array
+    {
+        $this->prefetch($mainId, $userId, $events);
+        foreach ($events as $i => $event) {
+            try {
+                $link = $this->linkFor($mainId, $userId, $event);
+            } catch (Throwable) {
+                $link = null;
+            }
+            if ($link !== null) {
+                $events[$i]['link'] = $link;
+            }
+            unset($events[$i]['target_route'], $events[$i]['target_refs']);
+        }
+
+        return $events;
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    public function linkFor(int $mainId, int $userId, array $event): ?array
+    {
+        $kind = (string) ($event['kind'] ?? '');
+        $route = self::stripVersion((string) ($event['target_route'] ?? ''));
+        $refs = self::decodeRefs($event['target_refs'] ?? '');
+
+        if ($kind === 'call') {
+            return $this->callLink($mainId, $userId, $event, $refs);
+        }
+        if ($kind === 'view') {
+            return $route === '' ? null : $this->viewLink($route, trim((string) ($event['refno'] ?? '')));
+        }
+        if ($kind !== 'action') {
+            return null;
+        }
+        if ($route !== '') {
+            $link = $this->routeLink($mainId, $userId, $event, $route, $refs);
+            if ($link !== null) {
+                return $link;
+            }
+        }
+
+        return $this->legacyLink($mainId, $userId, $event);
+    }
+
+    /**
+     * Saved actions recorded with their route (since tblaudit_target shipped).
+     *
+     * @param array<string, mixed> $event
+     * @param array<string, string> $refs
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function routeLink(int $mainId, int $userId, array $event, string $route, array $refs): ?array
+    {
+        $created = $refs['created'] ?? '';
+        $contact = $refs['contactId'] ?? $refs['contact_id'] ?? '';
+
+        // Daily Call: Call Report messages and threads.
+        if (preg_match('#^daily-call-monitoring/customers/\{contactId\}/sales-report-messages(/\{messageId\})?$#', $route) === 1) {
+            return self::callReport($contact, $refs['messageId'] ?? $created);
+        }
+        if (str_starts_with($route, 'daily-call-monitoring/customers/{contactId}/sales-report-conversation')) {
+            return self::callReport($contact, '');
+        }
+        if (preg_match('#^daily-call-monitoring/call-report-threads/\{threadId\}#', $route) === 1) {
+            $threadId = $refs['threadId'] ?? '';
+            $message = $created !== '' ? $created : 'report:' . $threadId;
+            return self::callReport($this->lookup('thread_contact', $threadId), $message);
+        }
+        if ($route === 'daily-call-monitoring/sales-report-conversations/read-all'
+            || $route === 'daily-call-monitoring/incident-reports/read-all') {
+            return self::dailyCall(['workspace' => 'customers']);
+        }
+
+        // Daily Call: incident reports.
+        if ($route === 'daily-call-monitoring/incident-reports') {
+            return self::customerTab($contact, 'incident', $created !== '' ? $created : ($refs['id'] ?? ''));
+        }
+        if (preg_match('#^daily-call-monitoring/incident-reports/\{reportId\}#', $route) === 1) {
+            $reportId = $refs['reportId'] ?? '';
+            return self::customerTab($this->lookup('incident_contact', $reportId), 'incident', $reportId);
+        }
+        if ($route === 'daily-call-monitoring/customers/{contactId}/incident-reports/read') {
+            return self::customerTab($contact, 'incident', '');
+        }
+
+        // Daily Call: status logs, bookmark, prospects, playbook, scripts, approvals.
+        if ($route === 'daily-call-monitoring/customer-logs') {
+            return self::customerTab($contact, 'overview', '');
+        }
+        if ($route === 'daily-call-monitoring/call-bookmark') {
+            return $contact !== '' ? self::dailyCall(['workspace' => 'customers', 'rowId' => $contact]) : self::dailyCall(['workspace' => 'customers']);
+        }
+        if (str_starts_with($route, 'daily-call-monitoring/call-playbook/subjects')) {
+            return self::playbook('subjectId', $refs['subjectId'] ?? $created);
+        }
+        if (str_starts_with($route, 'daily-call-monitoring/call-playbook/folders')) {
+            return self::playbook('folderId', $refs['folderId'] ?? $created);
+        }
+        if (str_starts_with($route, 'daily-call-monitoring/call-playbook/attachment-uploads')) {
+            return self::playbook('subjectId', $refs['subject_id'] ?? $refs['subjectId'] ?? '');
+        }
+        if ($route === 'daily-call-monitoring/call-scripts') {
+            return self::dailyCall(['workspace' => 'scripts']);
+        }
+        if (str_starts_with($route, 'customer-workflows/{contactId}/requests')) {
+            $requestId = $refs['requestId'] ?? $created;
+            return self::dailyCall(array_filter(['workspace' => 'approvals', 'requestId' => $requestId]));
+        }
+        if (str_starts_with($route, 'duplicate-requests/{id}')) {
+            return self::dailyCall(array_filter(['workspace' => 'approvals', 'requestId' => $refs['id'] ?? '']));
+        }
+
+        // Daily Collection Entry: the report, and the exact payment line.
+        if ($route === 'collections') {
+            return self::collection($created, '');
+        }
+        if ($route === 'collections/{collectionRefno}/payments') {
+            return self::collection($refs['collectionRefno'] ?? '', $created);
+        }
+        if (str_starts_with($route, 'collections/{collectionRefno}')) {
+            $line = self::paymentLineFromDetail((string) ($event['detail'] ?? ''));
+            return self::collection($refs['collectionRefno'] ?? '', $line);
+        }
+        if (str_starts_with($route, 'collection-items/{itemId}')) {
+            $itemId = $refs['itemId'] ?? '';
+            return self::collection($this->lookup('payment_collection', $itemId), $itemId);
+        }
+
+        // Customer Database.
+        if ($route === 'customer-database') {
+            return self::customerDatabase($created, 'profile');
+        }
+        if (preg_match('#^customer-database/\{sessionId\}#', $route) === 1) {
+            return self::customerDatabase($refs['sessionId'] ?? '', 'profile');
+        }
+        if (str_starts_with($route, 'customer-merges/')) {
+            $survivor = $refs['survivor_session_id'] ?? $refs['keep_session_id'] ?? '';
+            return $survivor !== '' ? self::customerDatabase($survivor, 'profile') : null;
+        }
+
+        // Product Database, Payment Terms, automatic backup.
+        if ($route === 'products') {
+            return self::product($created);
+        }
+        if (preg_match('#^products/\{productSession\}#', $route) === 1) {
+            return self::product($refs['productSession'] ?? '');
+        }
+        if (str_starts_with($route, 'payment-terms')) {
+            $termId = $refs['termId'] ?? $created;
+            return ['tab' => self::PAYMENT_TERMS, 'payload' => array_filter(['focusId' => $termId])];
+        }
+        if (str_starts_with($route, 'server-maintenance/automatic-backup')) {
+            return ['tab' => self::SERVER_MAINTENANCE, 'payload' => ['section' => 'automatic-backup']];
+        }
+
+        return null;
+    }
+
+    /**
+     * Entries saved before routes were recorded: place them from refno/detail.
+     *
+     * @param array<string, mixed> $event
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function legacyLink(int $mainId, int $userId, array $event): ?array
+    {
+        $page = strtolower(trim((string) ($event['page'] ?? '')));
+        $action = strtolower(trim((string) ($event['action'] ?? '')));
+        $refno = trim((string) ($event['refno'] ?? ''));
+        $detail = (string) ($event['detail'] ?? '');
+        $at = (string) ($event['at'] ?? '');
+
+        if ($page === 'daily call monitoring dashboard') {
+            if ($action === 'add customers sales report messages') {
+                return self::callReport($refno, $this->matchMessage($userId, $refno, $at));
+            }
+            if (str_contains($action, 'sales report conversations read') || str_contains($action, 'incident reports read all')) {
+                return self::dailyCall(['workspace' => 'customers']);
+            }
+            if ($action === 'update customers incident reports read') {
+                return self::customerTab($refno, 'incident', '');
+            }
+            if ($action === 'add incident reports' || str_starts_with($action, 'update incident reports')) {
+                return self::customerTab($this->lookup('incident_contact', $refno), 'incident', $refno);
+            }
+            if ($action === 'add customer logs') {
+                return self::customerTab($this->lookup('log_contact', $refno), 'overview', '');
+            }
+            if ($action === 'verify prospect' || str_starts_with($action, 'reject prospect')) {
+                return self::customerTab($refno, 'overview', '');
+            }
+            if ($action === 'update call bookmark') {
+                return self::dailyCall(['workspace' => 'customers']);
+            }
+            if (str_contains($action, 'call playbook subjects')) {
+                return self::playbook('subjectId', $refno);
+            }
+            if (str_contains($action, 'call playbook folders')) {
+                return self::playbook('folderId', $refno);
+            }
+            if (str_contains($action, 'call playbook')) {
+                return self::playbook('subjectId', '');
+            }
+            if ($action === 'update call scripts') {
+                return self::dailyCall(['workspace' => 'scripts']);
+            }
+
+            return null;
+        }
+
+        if ($page === 'daily collection entry') {
+            if ($refno === '' || $action === 'delete collection report') {
+                return null;
+            }
+            // Older rows keep the report number (DCR-…); the page opens by its refno.
+            $refno = $this->lookup('collection_by_no', $refno) ?: $refno;
+            $line = self::paymentLineFromDetail($detail);
+            if ($line === '' && $action === 'add collection payment') {
+                $line = $this->matchPayment($userId, $refno, $at);
+            }
+            return self::collection($refno, $line);
+        }
+
+        if ($page === 'product database' && $refno !== '') {
+            // Older rows keep the item code; the page opens by the product's ID.
+            return self::product($this->lookup('product_by_code', $refno));
+        }
+        if ($page === 'customer database' && $refno !== '' && $action !== 'delete') {
+            return self::customerDatabase($refno, 'profile');
+        }
+        if ($page === 'customer merge' && preg_match('/survivor=(\S+)/', $detail, $m) === 1) {
+            return self::customerDatabase($m[1], 'profile');
+        }
+        if ($page === 'customer requests' && $refno !== '') {
+            return self::dailyCall(['workspace' => 'approvals', 'requestId' => $refno]);
+        }
+        if ($page === 'payment terms' && $refno !== '' && $action !== 'delete') {
+            return ['tab' => self::PAYMENT_TERMS, 'payload' => ['focusId' => $refno]];
+        }
+        if ($page === 'server maintenance' && str_contains($action, 'automatic backup')) {
+            return ['tab' => self::SERVER_MAINTENANCE, 'payload' => ['section' => 'automatic-backup']];
+        }
+
+        return null;
+    }
+
+    /**
+     * Records the staff member opened (request log): the same place as saving it.
+     *
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function viewLink(string $route, string $ref): ?array
+    {
+        if ($ref === '') {
+            return null;
+        }
+        return match (true) {
+            str_starts_with($route, 'daily-call-monitoring/customers/{contactId}/sales-report') => self::callReport($ref, ''),
+            str_starts_with($route, 'daily-call-monitoring/customers/{contactId}/incident-reports') => self::customerTab($ref, 'incident', ''),
+            str_starts_with($route, 'daily-call-monitoring/customers/{contactId}/sales-reports') => self::customerTab($ref, 'sales', ''),
+            str_starts_with($route, 'daily-call-monitoring/customers/{contactId}') => self::customerTab($ref, 'overview', ''),
+            str_starts_with($route, 'customers/{sessionId}/ledger') => self::customerDatabase($ref, 'financials'),
+            str_starts_with($route, 'customer-database/{sessionId}') => self::customerDatabase($ref, ''),
+            str_starts_with($route, 'collections/{collectionRefno}') => self::collection($ref, ''),
+            default => null,
+        };
+    }
+
+    /**
+     * A call: the customer's Call Report, at the report filed for that call.
+     *
+     * @param array<string, mixed> $event
+     * @param array<string, string> $refs
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function callLink(int $mainId, int $userId, array $event, array $refs): ?array
+    {
+        $contact = $refs['customer'] ?? '';
+        if ($contact === '') {
+            return null;
+        }
+        $thread = $this->matchCallThread($mainId, $userId, $contact, (string) ($event['at'] ?? ''));
+
+        return self::callReport($contact, $thread !== '' ? 'report:' . $thread : '');
+    }
+
+    // ---- destinations -------------------------------------------------------
+
+    /** @return array{tab: string, payload: array<string, string>}|null */
+    private static function callReport(string $contactId, string $messageId): ?array
+    {
+        if ($contactId === '') {
+            return null;
+        }
+        return self::dailyCall(array_filter([
+            'contactId' => $contactId,
+            'detailTab' => 'sales-report',
+            'activityRef' => $messageId,
+        ]));
+    }
+
+    /** @return array{tab: string, payload: array<string, string>}|null */
+    private static function customerTab(string $contactId, string $tab, string $focusId): ?array
+    {
+        if ($contactId === '') {
+            return null;
+        }
+        return self::dailyCall(array_filter(['contactId' => $contactId, 'detailTab' => $tab, 'focusId' => $focusId]));
+    }
+
+    /** @return array{tab: string, payload: array<string, string>} */
+    private static function playbook(string $key, string $id): array
+    {
+        return self::dailyCall(array_filter(['workspace' => 'training', $key => $id]));
+    }
+
+    /**
+     * @param array<string, string> $payload
+     * @return array{tab: string, payload: array<string, string>}
+     */
+    private static function dailyCall(array $payload): array
+    {
+        return ['tab' => self::DAILY_CALL, 'payload' => $payload];
+    }
+
+    /** @return array{tab: string, payload: array<string, string>}|null */
+    private static function collection(string $collectionRefNo, string $paymentLineId): ?array
+    {
+        if ($collectionRefNo === '') {
+            return null;
+        }
+        return ['tab' => self::COLLECTION, 'payload' => array_filter(['collectionRefNo' => $collectionRefNo, 'focusId' => $paymentLineId])];
+    }
+
+    /** @return array{tab: string, payload: array<string, string>}|null */
+    private static function customerDatabase(string $contactId, string $detailTab): ?array
+    {
+        if ($contactId === '') {
+            return null;
+        }
+        return ['tab' => self::CUSTOMER_DATABASE, 'payload' => array_filter(['contactId' => $contactId, 'detailTab' => $detailTab])];
+    }
+
+    /** @return array{tab: string, payload: array<string, string>}|null */
+    private static function product(string $productId): ?array
+    {
+        return $productId === '' ? null : ['tab' => self::PRODUCT, 'payload' => ['productId' => $productId]];
+    }
+
+    // ---- lookups --------------------------------------------------------------
+
+    /** Loads every lookup the events need with one query per kind. */
+    private function prefetch(int $mainId, int $userId, array $events): void
+    {
+        $want = [
+            'thread_contact' => [], 'incident_contact' => [], 'log_contact' => [], 'payment_collection' => [],
+            'collection_by_no' => [], 'product_by_code' => [],
+        ];
+        foreach ($events as $event) {
+            $refs = self::decodeRefs($event['target_refs'] ?? '');
+            $route = self::stripVersion((string) ($event['target_route'] ?? ''));
+            $page = strtolower(trim((string) ($event['page'] ?? '')));
+            $action = strtolower(trim((string) ($event['action'] ?? '')));
+            $refno = trim((string) ($event['refno'] ?? ''));
+            if (isset($refs['threadId'])) {
+                $want['thread_contact'][] = $refs['threadId'];
+            }
+            if (isset($refs['reportId'])) {
+                $want['incident_contact'][] = $refs['reportId'];
+            }
+            if (isset($refs['itemId']) && str_starts_with($route, 'collection-items/')) {
+                $want['payment_collection'][] = $refs['itemId'];
+            }
+            if ($route === '' && $page === 'daily collection entry' && $refno !== '') {
+                $want['collection_by_no'][] = $refno;
+            }
+            if ($route === '' && $page === 'product database' && $refno !== '') {
+                $want['product_by_code'][] = $refno;
+            }
+            if ($route === '' && $page === 'daily call monitoring dashboard' && $refno !== '') {
+                if ($action === 'add incident reports' || str_starts_with($action, 'update incident reports')) {
+                    $want['incident_contact'][] = $refno;
+                } elseif ($action === 'add customer logs') {
+                    $want['log_contact'][] = $refno;
+                }
+            }
+        }
+
+        $queries = [
+            'thread_contact' => 'SELECT CAST(id AS CHAR), contact_id FROM call_report_threads WHERE main_id = ? AND id IN (%s)',
+            'incident_contact' => 'SELECT id, contact_id FROM incident_reports WHERE main_id = ? AND id IN (%s)',
+            'log_contact' => 'SELECT CAST(lid AS CHAR), lcustomer_id FROM tblcustomer_logs WHERE lmain_id = ? AND lid IN (%s)',
+            'payment_collection' => 'SELECT CAST(lid AS CHAR), lrefno FROM tblcollection_item WHERE lmainid = ? AND lid IN (%s)',
+            'collection_by_no' => 'SELECT lcolection_no, lrefno FROM tblcollection WHERE lmain_id = ? AND lcolection_no IN (%s)',
+            // Matches the item code, or the product ID itself (image updates keep the ID).
+            'product_by_code' => 'SELECT litemcode, lsession FROM tblinventory_item WHERE lmain_id = ? AND litemcode IN (%1$s)
+                                  UNION ALL SELECT lsession, lsession FROM tblinventory_item WHERE lmain_id = ? AND lsession IN (%1$s)',
+        ];
+        foreach ($want as $kind => $ids) {
+            $ids = array_values(array_unique(array_filter(array_map('strval', $ids), static fn (string $id): bool => $id !== '')));
+            $this->cache[$kind] ??= [];
+            if ($ids === []) {
+                continue;
+            }
+            try {
+                $stmt = $this->pdo->prepare(sprintf($queries[$kind], implode(',', array_fill(0, count($ids), '?'))));
+                $params = array_merge([$mainId], $ids);
+                $stmt->execute($kind === 'product_by_code' ? array_merge($params, $params) : $params);
+                foreach ($stmt->fetchAll(PDO::FETCH_NUM) as [$id, $value]) {
+                    $this->cache[$kind][(string) $id] = trim((string) $value);
+                }
+            } catch (Throwable) {
+                // A missing table only means fewer exact links.
+            }
+        }
+    }
+
+    private function lookup(string $kind, string $id): string
+    {
+        return $id === '' ? '' : ($this->cache[$kind][$id] ?? '');
+    }
+
+    /** The Call Report message this staff member posted to the customer at that minute. */
+    private function matchMessage(int $userId, string $contactId, string $at): string
+    {
+        if ($contactId === '' || strlen($at) < 16) {
+            return '';
+        }
+        return $this->firstUnused('message', $this->column(
+            'SELECT CAST(m.id AS CHAR) FROM call_report_messages m
+               JOIN call_report_threads t ON t.id = m.thread_id
+              WHERE t.contact_id = ? AND m.sender_user_id = ?
+                AND m.created_at BETWEEN ? AND ?
+              ORDER BY m.created_at, m.id',
+            [$contactId, $userId, self::shift($at, -60), self::shift($at, 60)]
+        ));
+    }
+
+    /** The payment line this staff member added to the collection at that minute. */
+    private function matchPayment(int $userId, string $collectionRefNo, string $at): string
+    {
+        if (strlen($at) < 16) {
+            return '';
+        }
+        return $this->firstUnused('payment', $this->column(
+            'SELECT CAST(lid AS CHAR) FROM tblcollection_item
+              WHERE lrefno = ? AND luserid = ? AND ldatetime BETWEEN ? AND ?
+              ORDER BY ldatetime, lid',
+            [$collectionRefNo, $userId, self::shift($at, -60), self::shift($at, 60)]
+        ));
+    }
+
+    /** @var array<string, array<string, true>> sub-records already given to an earlier entry */
+    private array $used = [];
+
+    /**
+     * Two entries in the same minute (two payments added) each get their own
+     * record, in order, rather than both pointing at the first.
+     *
+     * @param list<string> $candidates
+     */
+    private function firstUnused(string $kind, array $candidates): string
+    {
+        foreach ($candidates as $id) {
+            if (!isset($this->used[$kind][$id])) {
+                $this->used[$kind][$id] = true;
+                return $id;
+            }
+        }
+
+        return $candidates[0] ?? '';
+    }
+
+    /** The Call Report thread this staff member filed for a call to that customer. */
+    private function matchCallThread(int $mainId, int $userId, string $contactId, string $at): string
+    {
+        if (strlen($at) < 16) {
+            return '';
+        }
+        return $this->first(
+            'SELECT CAST(id AS CHAR) FROM call_report_threads
+              WHERE main_id = ? AND contact_id = ? AND agent_user_id = ?
+                AND created_at BETWEEN ? AND ?
+              ORDER BY created_at LIMIT 1',
+            [$mainId, $contactId, $userId, self::shift($at, -120), self::shift($at, 3600)]
+        );
+    }
+
+    /** @param list<string|int> $params */
+    private function first(string $sql, array $params): string
+    {
+        try {
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute($params);
+            $value = $stmt->fetchColumn();
+            return $value === false || $value === null ? '' : trim((string) $value);
+        } catch (Throwable) {
+            return '';
+        }
+    }
+
+    /**
+     * @param list<string|int> $params
+     * @return list<string>
+     */
+    private function column(string $sql, array $params): array
+    {
+        try {
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute($params);
+            return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------------
+
+    private static function shift(string $at, int $seconds): string
+    {
+        $time = strtotime($at);
+        return $time === false ? $at : date('Y-m-d H:i:s', $time + $seconds);
+    }
+
+    public static function paymentLineFromDetail(string $detail): string
+    {
+        return preg_match('/Payment line (\d+)/i', $detail, $m) === 1 ? $m[1] : '';
+    }
+
+    private static function stripVersion(string $route): string
+    {
+        return ltrim((string) preg_replace('#^/?api/v\d+/#', '', $route), '/');
+    }
+
+    /** @return array<string, string> */
+    private static function decodeRefs(mixed $refs): array
+    {
+        if (is_array($refs)) {
+            return array_map('strval', $refs);
+        }
+        $decoded = json_decode((string) $refs, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $out = [];
+        foreach ($decoded as $key => $value) {
+            if (is_scalar($value) && trim((string) $value) !== '') {
+                $out[(string) $key] = trim((string) $value);
+            }
+        }
+
+        return $out;
+    }
+}

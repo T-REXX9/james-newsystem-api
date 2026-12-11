@@ -210,6 +210,7 @@ require __DIR__ . '/Controllers/ApproverController.php';
 require __DIR__ . '/Controllers/ActivityLogController.php';
 require __DIR__ . '/Controllers/PageActivityController.php';
 require __DIR__ . '/Services/StaffActivityBuilder.php';
+require __DIR__ . '/Services/StaffActivityLinkResolver.php';
 require __DIR__ . '/Controllers/StaffActivityController.php';
 require __DIR__ . '/Controllers/AccessGroupController.php';
 require __DIR__ . '/Controllers/AccountsReceivableController.php';

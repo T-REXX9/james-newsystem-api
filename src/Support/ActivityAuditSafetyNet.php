@@ -285,7 +285,7 @@ final class ActivityAuditSafetyNet
     private const TARGET_BODY_KEYS = [
         'id', 'contact_id', 'contactId', 'customer_id', 'customerId', 'session_id', 'sessionId',
         'report_id', 'reportId', 'refno', 'collection_refno', 'folder_id', 'folderId',
-        'subject_id', 'subjectId', 'parent_id', 'request_id', 'requestId', 'keep_id', 'target_id',
+        'subject_id', 'subjectId', 'parent_id', 'request_id', 'requestId', 'survivor_session_id', 'keep_session_id',
     ];
 
     /** Result fields that hold the ID of a record the request created. */

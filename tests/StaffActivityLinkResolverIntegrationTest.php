@@ -1,0 +1,124 @@
+<?php
+
+declare(strict_types=1);
+
+// Staff Activity (case 193): every timeline entry opens the exact place —
+// page, record, tab and item. Uses disposable rows under main 999401 and
+// removes them at the end.
+
+require __DIR__ . '/../src/bootstrap.php';
+
+use App\Database;
+use App\Services\StaffActivityBuilder;
+use App\Services\StaffActivityLinkResolver;
+
+$db = new Database(app_config());
+$pdo = $db->pdo();
+$mainId = 999401;
+$userId = 999402;
+$contact = 'SALINKTEST-CONTACT-1';
+$resolver = new StaffActivityLinkResolver($pdo);
+
+$passed = 0;
+$failed = 0;
+$check = static function (string $name, bool $ok, mixed $got = null) use (&$passed, &$failed): void {
+    $ok ? $passed++ : $failed++;
+    echo ($ok ? 'PASS ' : 'FAIL ') . $name . ($ok ? '' : ' got ' . json_encode($got)) . PHP_EOL;
+};
+$cleanup = static function () use ($pdo, $mainId): void {
+    $pdo->prepare('DELETE m FROM call_report_messages m JOIN call_report_threads t ON t.id = m.thread_id WHERE t.main_id = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM call_report_threads WHERE main_id = ?')->execute([$mainId]);
+};
+$link = static function (array $event) use ($resolver, $mainId, $userId): ?array {
+    return $resolver->resolve($mainId, $userId, [$event])[0]['link'] ?? null;
+};
+
+$cleanup();
+try {
+    $pdo->prepare(
+        "INSERT INTO call_report_threads (main_id, contact_id, call_log_refno, agent_user_id, agent_name, report_body, created_at)
+         VALUES (?, ?, 'SALINKTEST', ?, 'Test Agent', 'Report', '2026-12-11 09:00:00')"
+    )->execute([$mainId, $contact, $userId]);
+    $threadId = (string) $pdo->lastInsertId();
+    $insertMessage = $pdo->prepare(
+        "INSERT INTO call_report_messages (thread_id, sender_user_id, sender_name, sender_role, body, created_at)
+         VALUES (?, ?, 'Test Agent', 'agent', ?, ?)"
+    );
+    $insertMessage->execute([$threadId, $userId, 'first', '2026-12-11 09:07:10']);
+    $firstMessage = (string) $pdo->lastInsertId();
+    $insertMessage->execute([$threadId, $userId, 'second', '2026-12-11 09:07:40']);
+    $secondMessage = (string) $pdo->lastInsertId();
+
+    // New entries: recorded route and IDs.
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 09:07:10', 'page' => 'Daily Call Monitoring Dashboard',
+        'action' => 'Add Customers Sales Report Messages', 'refno' => $contact,
+        'target_route' => '/api/v1/daily-call-monitoring/customers/{contactId}/sales-report-messages',
+        'target_refs' => json_encode(['contactId' => $contact, 'created' => '777'])]);
+    $check('call report message opens Call Report tab at that message',
+        $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'sales-report', 'activityRef' => '777']], $got);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Collection Entry', 'action' => 'Add Collection Payment',
+        'refno' => 'R1', 'target_route' => '/api/v1/collections/{collectionRefno}/payments',
+        'target_refs' => json_encode(['collectionRefno' => 'R1', 'created' => '555'])]);
+    $check('added payment opens its collection at that payment line',
+        $got === ['tab' => 'accounting-transactions-daily-collection-entry', 'payload' => ['collectionRefNo' => 'R1', 'focusId' => '555']], $got);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard', 'action' => 'Add Incident Reports',
+        'refno' => 'IR-9', 'target_route' => '/api/v1/daily-call-monitoring/incident-reports',
+        'target_refs' => json_encode(['contact_id' => $contact, 'created' => 'IR-9'])]);
+    $check('new incident report opens Incident Reports tab at that report',
+        $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'incident', 'focusId' => 'IR-9']], $got);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard', 'action' => 'Update Call Playbook Subjects',
+        'refno' => '4', 'target_route' => '/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}',
+        'target_refs' => json_encode(['subjectId' => '4'])]);
+    $check('playbook subject opens Q&A Training at that subject',
+        $got === ['tab' => 'home', 'payload' => ['workspace' => 'training', 'subjectId' => '4']], $got);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Payment Terms', 'action' => 'Update',
+        'refno' => '11', 'target_route' => '/api/v1/payment-terms/{termId}', 'target_refs' => json_encode(['termId' => '11'])]);
+    $check('payment term opens Payment Terms at that term',
+        $got === ['tab' => 'maintenance-customer-payment-terms', 'payload' => ['focusId' => '11']], $got);
+
+    // Older entries: matched by staff member and minute.
+    $legacy = ['kind' => 'action', 'at' => '2026-12-11 09:07:10', 'page' => 'Daily Call Monitoring Dashboard',
+        'action' => 'Add Customers Sales Report Messages', 'refno' => $contact, 'detail' => 'ID: ' . $contact];
+    $both = $resolver->resolve($mainId, $userId, [$legacy, array_merge($legacy, ['at' => '2026-12-11 09:07:40'])]);
+    $check('older message entry finds the message sent that minute',
+        ($both[0]['link']['payload']['activityRef'] ?? '') === $firstMessage, $both[0]['link'] ?? null);
+    $check('two messages in the same minute each open their own message',
+        ($both[1]['link']['payload']['activityRef'] ?? '') === $secondMessage, $both[1]['link'] ?? null);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Collection Entry', 'action' => 'Edit Collection Payment',
+        'refno' => 'R2', 'detail' => 'Payment line 40709']);
+    $check('older payment edit opens that payment line',
+        $got === ['tab' => 'accounting-transactions-daily-collection-entry', 'payload' => ['collectionRefNo' => 'R2', 'focusId' => '40709']], $got);
+
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
+        'action' => 'Update Customers Incident Reports Read', 'refno' => $contact]);
+    $check('read marker opens what was read',
+        $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'incident']], $got);
+
+    // Views and calls.
+    $got = $link(['kind' => 'view', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard', 'refno' => $contact,
+        'target_route' => '/api/v1/daily-call-monitoring/customers/{contactId}/sales-report-conversation']);
+    $check('viewing a Call Report opens that Call Report',
+        $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'sales-report']], $got);
+
+    $got = $link(['kind' => 'call', 'at' => '2026-12-11 09:00:30', 'action' => 'outbound', 'refno' => '0917',
+        'target_refs' => json_encode(['customer' => $contact])]);
+    $check('a call opens the report filed for it',
+        $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'sales-report', 'activityRef' => 'report:' . $threadId]], $got);
+
+    $check('deleted record has no link', $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
+        'action' => 'Update Incident Reports Decision', 'refno' => 'NO-SUCH-REPORT']) === null);
+    $resolved = $resolver->resolve($mainId, $userId, [$legacy])[0];
+    $check('internal target fields are not sent to the browser', !array_key_exists('target_refs', $resolved) && !array_key_exists('target_route', $resolved));
+    $check('read markers are named as reading', StaffActivityBuilder::describeAction('Daily Call Monitoring Dashboard',
+        'Update Sales Report Conversations Read All', '') === 'Read all call reports');
+} finally {
+    $cleanup();
+}
+
+echo "StaffActivityLinkResolverIntegrationTest: $passed passed, $failed failed" . PHP_EOL;
+exit($failed > 0 ? 1 : 0);

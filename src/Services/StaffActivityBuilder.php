@@ -46,10 +46,22 @@ final class StaffActivityBuilder
         return $days;
     }
 
+    /** Read markers (opening a chat or list), named as what the staff member did. */
+    private const READ_LABELS = [
+        'update customers incident reports read' => 'Read incident reports',
+        'update incident reports read all' => 'Read all incident reports',
+        'update sales report conversations read all' => 'Read all call reports',
+        'call playbook subjects read' => 'Read playbook subject',
+    ];
+
     public static function describeAction(string $page, string $action, string $refno): string
     {
         $action = trim($action);
         $page = trim($page);
+        $readLabel = self::READ_LABELS[strtolower($action)] ?? null;
+        if ($readLabel !== null) {
+            return $readLabel;
+        }
         $past = ['create' => 'Created', 'update' => 'Updated', 'delete' => 'Deleted'][strtolower($action)] ?? null;
         if ($past !== null) {
             return $page === '' ? "{$past} record" : "{$past} {$page} record";
