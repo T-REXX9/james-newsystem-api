@@ -9,20 +9,32 @@ use PDO;
 
 final class StaffActivityRepository
 {
+    /**
+     * Seconds between the database session time zone and UTC. Call logs store
+     * lcall_timestamp in UTC (CallSystemController); every other activity table
+     * stores session-local time. Works without MySQL time zone tables.
+     */
+    private const UTC_OFFSET_SECONDS = 'TIME_TO_SEC(TIMEDIFF(NOW(), UTC_TIMESTAMP()))';
+
+    /** Read routes whose first parameter is a customer session id (tblpatient.lsessionid). */
+    private const CUSTOMER_ROUTE_PREFIXES = ['/api/v1/customer-database/{sessionId}', '/api/v1/customers/{sessionId}'];
+
     public function __construct(private readonly Database $db)
     {
     }
 
     /**
-     * Active accounts under a company, sorted by name.
+     * Active accounts under a company, sorted by name. Without $includeMasters,
+     * Master User accounts (ltype 1) are left out.
      *
      * @return list<array{user_id: string, name: string}>
      */
-    public function staff(int $mainId): array
+    public function staff(int $mainId, bool $includeMasters = true): array
     {
         $stmt = $this->db->pdo()->prepare(
             'SELECT lid, lfname, llname FROM tblaccount
              WHERE lmother_id = :main AND COALESCE(lstatus, 0) = 1'
+            . ($includeMasters ? '' : ' AND CAST(COALESCE(ltype, 0) AS SIGNED) <> 1')
         );
         $stmt->execute(['main' => $mainId]);
         $items = [];
@@ -46,6 +58,18 @@ final class StaffActivityRepository
         return $stmt->fetchColumn() !== false;
     }
 
+    /** True when the account is a non-master staff member of the company (never the owner). */
+    public function isStaffMember(int $userId, int $mainId): bool
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT 1 FROM tblaccount
+             WHERE lid = :uid AND lmother_id = :main AND CAST(COALESCE(ltype, 0) AS SIGNED) <> 1 LIMIT 1'
+        );
+        $stmt->execute(['uid' => $userId, 'main' => $mainId]);
+
+        return $stmt->fetchColumn() !== false;
+    }
+
     /**
      * Distinct days with any activity in [from 00:00:00, to 23:59:59], newest first.
      *
@@ -53,6 +77,7 @@ final class StaffActivityRepository
      */
     public function activeDates(int $mainId, int $userId, string $from, string $to, int $limit): array
     {
+        $off = self::UTC_OFFSET_SECONDS;
         $sql = '
             SELECT DATE(opened_at) AS d FROM tblpage_visit
               WHERE main_id = :m1 AND user_id = :u1 AND opened_at BETWEEN :f1 AND :t1
@@ -66,8 +91,9 @@ final class StaffActivityRepository
             SELECT DATE(ldatetime) FROM tblaudit_trail
               WHERE lmain_id = :m4 AND luser_id = :u4 AND ldatetime BETWEEN :f4 AND :t4
             UNION
-            SELECT DATE(lcreated_at) FROM tblcall_logs_v2
-              WHERE lagent_id = :u5 AND lcreated_at BETWEEN :f5 AND :t5
+            SELECT DATE(DATE_ADD(lcall_timestamp, INTERVAL ' . $off . ' SECOND)) FROM tblcall_logs_v2
+              WHERE lagent_id = :u5
+                AND lcall_timestamp BETWEEN DATE_SUB(:f5, INTERVAL ' . $off . ' SECOND) AND DATE_SUB(:t5, INTERVAL ' . $off . ' SECOND)
             ORDER BY d DESC
             LIMIT ' . (int) $limit;
         $stmt = $this->db->pdo()->prepare($sql);
@@ -78,43 +104,98 @@ final class StaffActivityRepository
 
     /**
      * Events for builder input, between whole days $from and $to inclusive.
+     * Customer record views carry `ref_label` (the customer name) when found.
      *
      * @return list<array<string, string>>
      */
     public function events(int $mainId, int $userId, string $from, string $to): array
     {
         $c = 'COLLATE utf8mb4_unicode_ci';
+        $off = self::UTC_OFFSET_SECONDS;
         $sql = "
             SELECT CAST(opened_at AS CHAR) $c AS at,
                    IF(kind = 'print', 'print', 'page') $c AS kind,
-                   CAST(page_label AS CHAR) $c AS page, '' $c AS action, '' $c AS refno, '' $c AS detail
+                   CAST(page_label AS CHAR) $c AS page, '' $c AS action, '' $c AS refno, '' $c AS detail, '' $c AS route
               FROM tblpage_visit
               WHERE main_id = :m1 AND user_id = :u1 AND opened_at BETWEEN :f1 AND :t1
             UNION ALL
-            SELECT CAST(slot_start AS CHAR) $c, 'slot' $c, CAST(module_id AS CHAR) $c, '' $c, '' $c, '' $c
+            SELECT CAST(slot_start AS CHAR) $c, 'slot' $c, CAST(module_id AS CHAR) $c, '' $c, '' $c, '' $c, '' $c
               FROM tblstaff_active_slot
               WHERE main_id = :m2 AND user_id = :u2 AND slot_start BETWEEN :f2 AND :t2
             UNION ALL
             SELECT CAST(`at` AS CHAR) $c, 'view' $c, CAST(page AS CHAR) $c, '' $c,
-                   CAST(COALESCE(record_ref, '') AS CHAR) $c, CAST(COALESCE(query_summary, '') AS CHAR) $c
+                   CAST(COALESCE(record_ref, '') AS CHAR) $c, CAST(COALESCE(query_summary, '') AS CHAR) $c,
+                   CAST(COALESCE(route, '') AS CHAR) $c
               FROM tblstaff_request_log
               WHERE main_id = :m3 AND user_id = :u3 AND `at` BETWEEN :f3 AND :t3
             UNION ALL
             SELECT CAST(ldatetime AS CHAR) $c, 'action' $c,
                    CONVERT(COALESCE(lpage, '') USING utf8mb4) $c, CONVERT(COALESCE(laction, '') USING utf8mb4) $c,
-                   CONVERT(COALESCE(lrefno, '') USING utf8mb4) $c, CONVERT(COALESCE(lreason, '') USING utf8mb4) $c
+                   CONVERT(COALESCE(lrefno, '') USING utf8mb4) $c, CONVERT(COALESCE(lreason, '') USING utf8mb4) $c, '' $c
               FROM tblaudit_trail
               WHERE lmain_id = :m4 AND luser_id = :u4 AND ldatetime BETWEEN :f4 AND :t4
             UNION ALL
-            SELECT CAST(lcreated_at AS CHAR) $c, 'call' $c, '' $c, CAST(ldirection AS CHAR) $c,
-                   CAST(lphone_number AS CHAR) $c, CAST(lduration_seconds AS CHAR) $c
+            SELECT CAST(DATE_ADD(lcall_timestamp, INTERVAL $off SECOND) AS CHAR) $c, 'call' $c, '' $c, CAST(ldirection AS CHAR) $c,
+                   CAST(lphone_number AS CHAR) $c, CAST(lduration_seconds AS CHAR) $c, '' $c
               FROM tblcall_logs_v2
-              WHERE lagent_id = :u5 AND lcreated_at BETWEEN :f5 AND :t5
+              WHERE lagent_id = :u5
+                AND lcall_timestamp BETWEEN DATE_SUB(:f5, INTERVAL $off SECOND) AND DATE_SUB(:t5, INTERVAL $off SECOND)
             ORDER BY at";
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($this->bind($mainId, $userId, $from . ' 00:00:00', $to . ' 23:59:59'));
 
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return $this->labelCustomerViews($mainId, $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
+     * Adds `ref_label` (customer name) to views of customer routes, with one
+     * lookup scoped to the company. Drops the internal `route` column.
+     *
+     * @param list<array<string, string>> $events
+     * @return list<array<string, string>>
+     */
+    private function labelCustomerViews(int $mainId, array $events): array
+    {
+        $refs = [];
+        foreach ($events as $i => $event) {
+            $route = (string) ($event['route'] ?? '');
+            unset($events[$i]['route']);
+            $ref = trim((string) ($event['refno'] ?? ''));
+            if (($event['kind'] ?? '') === 'view' && $ref !== '' && self::isCustomerRoute($route)) {
+                $refs[strtolower($ref)][] = $i;
+            }
+        }
+        if ($refs === []) {
+            return $events;
+        }
+
+        // Keys are lowercased: lsessionid compares case-insensitively.
+        $ids = array_keys($refs);
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $this->db->pdo()->prepare(
+            "SELECT lsessionid, TRIM(COALESCE(lcompany, '')) AS name FROM tblpatient
+             WHERE lmain_id = ? AND lsessionid IN ($placeholders)"
+        );
+        $stmt->execute(array_merge([$mainId], array_map('strval', $ids)));
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $name = (string) $row['name'];
+            foreach ($name === '' ? [] : ($refs[strtolower((string) $row['lsessionid'])] ?? []) as $i) {
+                $events[$i]['ref_label'] = $name;
+            }
+        }
+
+        return $events;
+    }
+
+    private static function isCustomerRoute(string $route): bool
+    {
+        foreach (self::CUSTOMER_ROUTE_PREFIXES as $prefix) {
+            if ($route === $prefix || str_starts_with($route, $prefix . '/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<string, int|string> */

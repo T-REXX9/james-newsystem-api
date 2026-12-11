@@ -11,6 +11,8 @@ namespace App\Services;
  * Event: {at 'Y-m-d H:i:s', kind page|print|view|action|call|slot,
  *         page, action, refno, detail}. A call keeps its direction in
  * `action`, the number in `refno` and the duration (seconds) in `detail`.
+ * `call_count`/`call_seconds` cover connected (inbound/outbound) calls only;
+ * missed calls are counted in `missed_call_count`.
  */
 final class StaffActivityBuilder
 {
@@ -66,6 +68,7 @@ final class StaffActivityBuilder
 
         $counts = ['page' => 0, 'view' => 0, 'action' => 0, 'call' => 0, 'print' => 0];
         $callSeconds = 0;
+        $missedCalls = 0;
         $slotStarts = [];
         $points = [];
         $timeline = [];
@@ -88,11 +91,13 @@ final class StaffActivityBuilder
                 // Background page load (no record, no search): proves activity but is not shown or counted.
                 continue;
             }
-            if (isset($counts[$kind])) {
+            if ($kind === 'call' && strtolower(trim((string) ($event['action'] ?? ''))) === 'missed') {
+                $missedCalls++;
+            } elseif (isset($counts[$kind])) {
                 $counts[$kind]++;
-            }
-            if ($kind === 'call') {
-                $callSeconds += (int) ($event['detail'] ?? 0);
+                if ($kind === 'call') {
+                    $callSeconds += (int) ($event['detail'] ?? 0);
+                }
             }
             if ($kind === 'action') {
                 $event['label'] = self::describeAction(
@@ -141,6 +146,7 @@ final class StaffActivityBuilder
                 'action_count' => $counts['action'],
                 'call_count' => $counts['call'],
                 'call_seconds' => $callSeconds,
+                'missed_call_count' => $missedCalls,
                 'print_count' => $counts['print'],
                 'idle_gaps' => array_slice($gaps, 0, self::MAX_IDLE_GAPS),
             ],

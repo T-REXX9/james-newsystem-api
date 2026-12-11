@@ -73,10 +73,20 @@ $tests = [
     },
     'call_counts' => static function (): bool {
         $s = StaffActivityBuilder::build([
-            ev('2026-12-10 09:00:00', 'call', '', 'out', '0917', '60'),
-            ev('2026-12-10 09:10:00', 'call', '', 'in', '0918', '70'),
+            ev('2026-12-10 09:00:00', 'call', '', 'outbound', '0917', '60'),
+            ev('2026-12-10 09:10:00', 'call', '', 'inbound', '0918', '70'),
         ])[0]['summary'];
-        return $s['call_count'] === 2 && $s['call_seconds'] === 130;
+        return $s['call_count'] === 2 && $s['call_seconds'] === 130 && $s['missed_call_count'] === 0;
+    },
+    'missed_calls_counted_separately' => static function (): bool {
+        $day = StaffActivityBuilder::build([
+            ev('2026-12-10 09:00:00', 'call', '', 'outbound', '0917', '60'),
+            ev('2026-12-10 09:05:00', 'call', '', 'missed', '0918', '15'),
+            ev('2026-12-10 09:06:00', 'call', '', 'MISSED', '0919', '0'),
+        ])[0];
+        $s = $day['summary'];
+        return $s['call_count'] === 1 && $s['call_seconds'] === 60 && $s['missed_call_count'] === 2
+            && count(array_filter($day['events'], static fn (array $e): bool => $e['kind'] === 'call')) === 3;
     },
     'bare_views_dropped' => static function (): bool {
         $day = StaffActivityBuilder::build([

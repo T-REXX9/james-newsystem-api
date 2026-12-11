@@ -5,47 +5,72 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Repositories\AuthRepository;
+use App\Repositories\RolePermissionRepository;
 use App\Repositories\StaffActivityRepository;
 use App\Services\StaffActivityBuilder;
+use App\Support\ActionPermissionPolicy;
 use App\Support\Exceptions\HttpException;
 
 final class StaffActivityController
 {
     private const MODULE_ID = 'maintenance-profile-staff-activity';
+    /** Access Control module that contains the page (legacy module-level grants). */
+    private const PARENT_MODULE_ID = 'maintenance';
+    /** Page label used by System Access Page Action Permissions. */
+    private const PAGE_LABEL = 'Staff Activity';
     private const DAYS_PER_PAGE = 7;
 
     public function __construct(
         private readonly StaffActivityRepository $repo,
-        private readonly AuthRepository $auth
+        private readonly AuthRepository $auth,
+        private readonly RolePermissionRepository $permissions
     ) {
     }
 
-    /** Master account, or an account whose access rights include the Staff Activity module. */
-    public static function userCanView(AuthRepository $auth, array $userRow): bool
+    /**
+     * Same rule as the page in System Access (App.tsx checkPermission): a Master
+     * User, or an account granted the page (the page, its Maintenance module, or
+     * '*') whose Page Action Permissions allow "view" on Staff Activity.
+     */
+    public static function userCanView(AuthRepository $auth, RolePermissionRepository $permissions, array $userRow): bool
     {
         if ((string) ($userRow['ltype'] ?? '') === '1') {
             return true;
         }
         $rights = $auth->getDerivedAccessRights($userRow);
+        if (array_intersect([self::MODULE_ID, self::PARENT_MODULE_ID, '*'], $rights) === []) {
+            return false;
+        }
+        $actions = $permissions->getActionPermissionsForAccount(
+            $auth->resolveMainUserId($userRow),
+            (int) ($userRow['lid'] ?? 0),
+            (int) ($userRow['ltype'] ?? 0)
+        );
 
-        return in_array(self::MODULE_ID, $rights, true) || in_array('*', $rights, true);
+        return ActionPermissionPolicy::allows($actions, 'view', false, self::PAGE_LABEL);
+    }
+
+    private static function isMaster(array $claims): bool
+    {
+        return (string) ($claims['user_type'] ?? '') === '1';
     }
 
     public function canView(array $claims): bool
     {
-        if ((string) ($claims['user_type'] ?? '') === '1') {
+        if (self::isMaster($claims)) {
             return true;
         }
         $row = $this->auth->findUserById((int) ($claims['sub'] ?? 0));
 
-        return $row !== null && self::userCanView($this->auth, $row);
+        return $row !== null && self::userCanView($this->auth, $this->permissions, $row);
     }
 
     public function users(array $params = [], array $query = [], array $body = []): array
     {
         $claims = $this->claims($body);
 
-        return ['items' => $this->repo->staff((int) $claims['main_userid'])];
+        // Non-masters only see staff; Master User accounts stay hidden from them.
+        return ['items' => $this->repo->staff((int) $claims['main_userid'], self::isMaster($claims))];
     }
 
     public function days(array $params = [], array $query = [], array $body = []): array
@@ -55,7 +80,10 @@ final class StaffActivityController
         if ($userId <= 0) {
             throw new HttpException(422, 'user_id is required');
         }
-        if (!$this->repo->belongsToCompany($userId, (int) $claims['main_userid'])) {
+        $visible = self::isMaster($claims)
+            ? $this->repo->belongsToCompany($userId, (int) $claims['main_userid'])
+            : $this->repo->isStaffMember($userId, (int) $claims['main_userid']);
+        if (!$visible) {
             throw new HttpException(404, 'Staff account not found');
         }
         $from = $this->date($query['date_from'] ?? '', 'date_from');

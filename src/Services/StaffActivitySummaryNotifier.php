@@ -8,6 +8,7 @@ use App\Controllers\StaffActivityController;
 use App\Database;
 use App\Repositories\AuthRepository;
 use App\Repositories\NotificationsRepository;
+use App\Repositories\RolePermissionRepository;
 use App\Repositories\StaffActivityRepository;
 use PDO;
 
@@ -120,10 +121,14 @@ final class StaffActivitySummaryNotifier
         $parts = [
             $time((string) $summary['first_at']) . "\u{2013}" . $time((string) $summary['last_at']),
             'active ' . self::duration((int) $summary['active_minutes']),
-            (int) $summary['action_count'] . ' actions',
-            (int) $summary['call_count'] . ' calls',
-            (int) $summary['view_count'] . ' records viewed',
+            self::count((int) $summary['action_count'], 'action', 'actions'),
+            self::count((int) $summary['call_count'], 'call', 'calls'),
         ];
+        $missed = (int) ($summary['missed_call_count'] ?? 0);
+        if ($missed > 0) {
+            $parts[] = $missed . ' missed';
+        }
+        $parts[] = self::count((int) $summary['view_count'], 'record viewed', 'records viewed');
         $gaps = is_array($summary['idle_gaps'] ?? null) ? $summary['idle_gaps'] : [];
         if ($gaps !== []) {
             $longest = $gaps[0];
@@ -137,6 +142,11 @@ final class StaffActivitySummaryNotifier
         }
 
         return implode(" \u{00B7} ", $parts);
+    }
+
+    private static function count(int $value, string $one, string $many): string
+    {
+        return $value . ' ' . ($value === 1 ? $one : $many);
     }
 
     private static function duration(int $minutes): string
@@ -161,16 +171,7 @@ final class StaffActivitySummaryNotifier
     /** Active non-master staff of the company, sorted by name. @return list<array{user_id: string, name: string}> */
     private function staff(int $mainId): array
     {
-        $stmt = $this->db->pdo()->prepare(
-            'SELECT lid FROM tblaccount WHERE lmother_id = :main AND COALESCE(lstatus, 0) = 1 AND CAST(COALESCE(ltype, 0) AS SIGNED) <> 1'
-        );
-        $stmt->execute(['main' => $mainId]);
-        $keep = array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN));
-
-        return array_values(array_filter(
-            (new StaffActivityRepository($this->db))->staff($mainId),
-            static fn (array $row): bool => in_array($row['user_id'], $keep, true)
-        ));
+        return (new StaffActivityRepository($this->db))->staff($mainId, false);
     }
 
     /** Active accounts of the company allowed to see Staff Activity. @return list<int> */
@@ -180,10 +181,11 @@ final class StaffActivitySummaryNotifier
             'SELECT lid FROM tblaccount WHERE (lid = :m1 OR lmother_id = :m2) AND COALESCE(lstatus, 0) = 1 ORDER BY lid'
         );
         $stmt->execute(['m1' => $mainId, 'm2' => $mainId]);
+        $permissions = new RolePermissionRepository($this->db);
         $ids = [];
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
             $row = $auth->findUserById((int) $id);
-            if ($row !== null && StaffActivityController::userCanView($auth, $row)) {
+            if ($row !== null && StaffActivityController::userCanView($auth, $permissions, $row)) {
                 $ids[] = (int) $id;
             }
         }

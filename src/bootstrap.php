@@ -356,7 +356,7 @@ function app_router(): Router
     $internalChatTypingStore = new InternalChatTypingStore($db);
     $rolePermissionRepo = new App\Repositories\RolePermissionRepository($db);
     $authRepo = new App\Repositories\AuthRepository($db);
-    $staffActivityController = new StaffActivityController(new App\Repositories\StaffActivityRepository($db), $authRepo);
+    $staffActivityController = new StaffActivityController(new App\Repositories\StaffActivityRepository($db), $authRepo, $rolePermissionRepo);
     $permissionMiddleware = new PermissionMiddleware($tokenService, $rolePermissionRepo);
     $accessGroupController = new AccessGroupController(new App\Repositories\AccessGroupRepository($db), $rolePermissionRepo);
     $accountsReceivableController = new AccountsReceivableController(new App\Repositories\AccountsReceivableRepository($db), $mergeRedirects);
