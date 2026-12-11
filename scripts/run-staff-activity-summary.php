@@ -15,12 +15,14 @@ require dirname(__DIR__) . '/src/Config.php';
 require dirname(__DIR__) . '/src/Database.php';
 require dirname(__DIR__) . '/src/Support/Exceptions/HttpException.php';
 require dirname(__DIR__) . '/src/Support/LegacyPermissionMapper.php';
+require dirname(__DIR__) . '/src/Support/ActionPermissionPolicy.php';
 require dirname(__DIR__) . '/src/Support/ReadActivityRecorder.php';
 require dirname(__DIR__) . '/src/Http/AuthorizationHeader.php';
 require dirname(__DIR__) . '/src/Security/TokenService.php';
 require dirname(__DIR__) . '/src/Repositories/AuthRepository.php';
 require dirname(__DIR__) . '/src/Repositories/NotificationsRepository.php';
 require dirname(__DIR__) . '/src/Repositories/PageActivityRepository.php';
+require dirname(__DIR__) . '/src/Repositories/RolePermissionRepository.php';
 require dirname(__DIR__) . '/src/Repositories/StaffActivityRepository.php';
 require dirname(__DIR__) . '/src/Controllers/StaffActivityController.php';
 require dirname(__DIR__) . '/src/Services/StaffActivityBuilder.php';
@@ -53,14 +55,22 @@ $config = new Config(
 try {
     $db = new Database($config);
     $notifier = new StaffActivitySummaryNotifier($db);
-    $today = date('Y-m-d');
+    // "Today" from the database clock, the same clock every activity row uses.
+    $today = (string) $db->pdo()->query('SELECT CURDATE()')->fetchColumn();
     $sent = 0;
+    $failed = 0;
     foreach ($notifier->mainIds() as $mainId) {
-        $sent += $notifier->run($mainId, $today)['sent'];
+        // One company's failure must not skip the others or the cleanup below.
+        try {
+            $sent += $notifier->run($mainId, $today)['sent'];
+        } catch (Throwable $error) {
+            $failed++;
+            fwrite(STDERR, sprintf("[%s] staff activity summary failed for company %d: %s\n", date('Y-m-d H:i:s'), $mainId, $error->getMessage()));
+        }
     }
     $purged = (new PageActivityRepository($db))->purgeOlderThanMonths(12)
         + (new ReadActivityRecorder($db->pdo(), new TokenService($config->authSecret, $config->authTokenTtlSeconds)))->purgeOlderThanMonths(12);
-    echo sprintf("[%s] staff activity summary: %d notifications sent, %d old rows purged\n", date('Y-m-d H:i:s'), $sent, $purged);
+    echo sprintf("[%s] staff activity summary: %d notifications sent, %d companies failed, %d old rows purged\n", date('Y-m-d H:i:s'), $sent, $failed, $purged);
 } catch (Throwable $error) {
     fwrite(STDERR, sprintf("[%s] staff activity summary failed: %s\n", date('Y-m-d H:i:s'), $error->getMessage()));
     exit(1);
