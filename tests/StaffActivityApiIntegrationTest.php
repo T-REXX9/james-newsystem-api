@@ -159,6 +159,19 @@ try {
     $check('master_can_read_owner', $statusOf(fn () => $call('days', $claims($mainId, '1'), $ownerQuery)) === 200);
     $check('master_can_read_sub_master', $statusOf(fn () => $call('days', $claims($mainId, '1'), ['user_id' => (string) $subMasterId] + $ownerQuery)) === 200);
 
+    // Overview: every staff member's day at a glance
+    $overview = $call('overview', $claims($mainId, '1'), ['date' => '2026-02-01']);
+    $byId = array_column($overview['items'], null, 'user_id');
+    $check('overview_echoes_date', $overview['date'] === '2026-02-01' && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $overview['server_now']) === 1);
+    $check('overview_lists_staff_not_masters', isset($byId[(string) $targetId], $byId[(string) $noModuleId]) && !isset($byId[(string) $mainId]) && !isset($byId[(string) $subMasterId]));
+    $check('overview_other_company_hidden', !isset($byId[(string) $otherAgentId]));
+    $check('overview_active_staff_has_summary', ($byId[(string) $targetId]['summary']['call_count'] ?? null) === 1 && count($byId[(string) $targetId]['summary']['active_by_hour'] ?? []) === 24);
+    $check('overview_last_event_is_newest', is_array($byId[(string) $targetId]['last_event']) && ($byId[(string) $targetId]['last_event']['kind'] ?? '') !== 'idle' && ($byId[(string) $targetId]['last_event']['at'] ?? '') === $byId[(string) $targetId]['summary']['last_at']);
+    $check('overview_idle_staff_null', $byId[(string) $noModuleId]['summary'] === null && $byId[(string) $noModuleId]['last_event'] === null);
+    $check('overview_defaults_to_today', ($call('overview', $claims($mainId, '1'))['date'] ?? '') === substr($overview['server_now'], 0, 10));
+    $check('overview_bad_date_422', $statusOf(fn () => $call('overview', $claims($mainId, '1'), ['date' => '2026-13-40'])) === 422);
+    $check('overview_without_module_403', $statusOf(fn () => $call('overview', $claims($noModuleId, '7'))) === 403);
+
     // userCanView rule
     $check('userCanView_master', StaffActivityController::userCanView($auth, $permissions, ['ltype' => '1']) === true);
     $check('userCanView_no_module', StaffActivityController::userCanView($auth, $permissions, (array) $auth->findUserById($noModuleId)) === false);

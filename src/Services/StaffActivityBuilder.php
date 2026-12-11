@@ -70,6 +70,7 @@ final class StaffActivityBuilder
         $callSeconds = 0;
         $missedCalls = 0;
         $slotStarts = [];
+        $activeByHour = array_fill(0, 24, 0);
         $points = [];
         $timeline = [];
 
@@ -77,6 +78,9 @@ final class StaffActivityBuilder
             $at = (string) $event['at'];
             $kind = (string) ($event['kind'] ?? '');
             if ($kind === 'slot') {
+                if (!isset($slotStarts[$at])) {
+                    $activeByHour[(int) substr($at, 11, 2)] += self::SLOT_MINUTES;
+                }
                 $slotStarts[$at] = true;
                 $points[] = strtotime($at);
                 $end = strtotime($at) + self::SLOT_MINUTES * 60;
@@ -141,6 +145,8 @@ final class StaffActivityBuilder
                 'first_at' => $points === [] ? null : date(self::FORMAT, $points[0]),
                 'last_at' => $points === [] ? null : date(self::FORMAT, $points[count($points) - 1]),
                 'active_minutes' => count($slotStarts) * self::SLOT_MINUTES,
+                // Minutes of keyboard/mouse activity in each hour 0-23 (from active slots).
+                'active_by_hour' => $activeByHour,
                 'page_count' => $counts['page'],
                 'view_count' => $counts['view'],
                 'action_count' => $counts['action'],
