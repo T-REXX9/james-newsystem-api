@@ -45,7 +45,7 @@ $cleanup = static function () use ($pdo, $mainId, $noModuleId, $withModuleId, $t
     $pdo->exec("DELETE FROM tblstaff_request_log WHERE user_id IN ($in)");
     $pdo->exec("DELETE FROM tblaudit_trail WHERE lmain_id = $mainId");
     $pdo->exec("DELETE FROM tblcall_logs_v2 WHERE lagent_id IN ($in)");
-    $pdo->exec("DELETE FROM tblpatient WHERE lsessionid LIKE 'SA193-%'");
+    $pdo->exec("DELETE FROM tblpatient WHERE lsessionid LIKE 'SA193-%' OR lsessionid = '1930000000000000001'");
 };
 
 $claims = static fn (int $sub, string $type): array => ['sub' => $sub, 'main_userid' => $mainId, 'user_type' => $type];
@@ -136,6 +136,17 @@ try {
     $check('other_company_customer_not_resolved', !isset($customerViews[2]['ref_label']));
     $check('non_customer_route_keeps_id', !isset($views[2]['items'][0]['ref_label']) && $views[2]['items'][0]['refno'] === $patientRef);
     $check('route_not_exposed', !isset($customerViews[0]['route']));
+
+    // Saved actions whose refno is a customer ID get the customer name and type.
+    $pdo->prepare('INSERT INTO tblpatient (lmain_id, lsessionid, lcompany) VALUES (?, ?, ?)')->execute([$mainId, '1930000000000000001', 'Numeric Motors']);
+    $audit = $pdo->prepare('INSERT INTO tblaudit_trail (lmain_id, luser_id, lpage, laction, ldatetime, lrefno, lreason) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    $audit->execute([$mainId, $targetId, 'Daily Call Monitoring Dashboard', 'Add Customers Sales Report Messages', '2026-02-02 09:00:00', '1930000000000000001', 'ID: 1930000000000000001']);
+    $audit->execute([$mainId, $targetId, 'Sales Order', 'Update', '2026-02-02 09:05:00', '1930000000000000999', 'ID: 1930000000000000999']);
+    $audit->execute([$mainId, $targetId, 'Invoice', 'Create', '2026-02-02 09:10:00', 'TT-1', '']);
+    $feb2 = array_values(array_filter($call('days', $claims($mainId, '1'), ['user_id' => (string) $targetId, 'date_from' => '2026-02-02', 'date_to' => '2026-02-02'])['days'][0]['events'] ?? [], static fn (array $e): bool => $e['kind'] === 'action'));
+    $check('customer_action_named', ($feb2[0]['ref_label'] ?? null) === 'Numeric Motors' && ($feb2[0]['ref_type'] ?? null) === 'customer');
+    $check('non_customer_numeric_action_unnamed', !isset($feb2[1]['ref_label']) && !isset($feb2[1]['ref_type']));
+    $check('document_action_unnamed', !isset($feb2[2]['ref_type']) && $feb2[2]['refno'] === 'TT-1');
 
     // company scoping: another company's agent is not visible, even with its call rows
     $pdo->prepare('INSERT INTO tblcall_logs_v2 (lagent_id, ldevice_id, lphone_number, ldirection, lduration_seconds, lcall_timestamp, lcreated_at) VALUES (?, "dev", "09998887777", "inbound", 30, ?, ?)')

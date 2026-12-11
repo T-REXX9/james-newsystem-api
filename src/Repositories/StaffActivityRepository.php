@@ -154,8 +154,9 @@ final class StaffActivityRepository
     }
 
     /**
-     * Adds `ref_label` (customer name) to views of customer routes, with one
-     * lookup scoped to the company. Drops the internal `route` column.
+     * Adds `ref_label` (customer name) and `ref_type` 'customer' to views of
+     * customer routes and to saved actions whose refno is a customer ID, with
+     * one lookup scoped to the company. Drops the internal `route` column.
      *
      * @param list<array<string, string>> $events
      * @return list<array<string, string>>
@@ -167,7 +168,10 @@ final class StaffActivityRepository
             $route = (string) ($event['route'] ?? '');
             unset($events[$i]['route']);
             $ref = trim((string) ($event['refno'] ?? ''));
-            if (($event['kind'] ?? '') === 'view' && $ref !== '' && self::isCustomerRoute($route)) {
+            $kind = (string) ($event['kind'] ?? '');
+            // Saved actions keep the record ID as refno; long numeric IDs may be customers.
+            if ($ref !== '' && (($kind === 'view' && self::isCustomerRoute($route))
+                || ($kind === 'action' && preg_match('/^\d{10,}$/', $ref) === 1))) {
                 $refs[strtolower($ref)][] = $i;
             }
         }
@@ -187,6 +191,7 @@ final class StaffActivityRepository
             $name = (string) $row['name'];
             foreach ($name === '' ? [] : ($refs[strtolower((string) $row['lsessionid'])] ?? []) as $i) {
                 $events[$i]['ref_label'] = $name;
+                $events[$i]['ref_type'] = 'customer';
             }
         }
 
