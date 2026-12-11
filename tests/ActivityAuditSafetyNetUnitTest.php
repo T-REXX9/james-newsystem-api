@@ -71,7 +71,20 @@ foreach ($cases as $label => [$actual, $expected]) {
 
 $router = (string) file_get_contents(__DIR__ . '/../src/Http/Router.php');
 $bootstrap = (string) file_get_contents(__DIR__ . '/../src/bootstrap.php');
+$messageRefs = ActivityAuditSafetyNet::targetRefs(
+    ['contactId' => 'C-77'],
+    ['main_id' => 1, 'body' => 'secret text', 'contact_id' => 'C-77'],
+    ['data' => ['id' => 'msg-9', 'body' => 'secret text']]
+);
+$incidentRefs = ActivityAuditSafetyNet::targetRefs([], ['contact_id' => 'C-1', 'description' => 'x'], ['id' => 'IR-5']);
+$routerSource = (string) file_get_contents(__DIR__ . '/../src/Support/ActivityAuditSafetyNet.php');
 $contracts = [
+    'target refs keep route params and the created ID' => ($messageRefs['contactId'] ?? '') === 'C-77' && ($messageRefs['created'] ?? '') === 'msg-9',
+    'target refs keep ID fields from the body' => ($incidentRefs['contact_id'] ?? '') === 'C-1' && ($incidentRefs['created'] ?? '') === 'IR-5',
+    'target refs never keep content' => !in_array('secret text', $messageRefs, true) && !isset($incidentRefs['description']),
+    'targets are recorded even when the endpoint logged itself' => strpos($routerSource, 'recordTargets($snapshot') !== false
+        && strpos($routerSource, 'if (!$this->requestAlreadyLogged(') !== false,
+
     'router runs the safety net after a successful handler' => preg_match('/\$result = \(\$route\[\'handler\'\]\).*?\$auditNet\?->complete\(/s', $router) === 1,
     'router clears the previous actor per request' => str_contains($router, 'ActivityAuditSafetyNet::resetActor();'),
     'bootstrap installs the safety net' => str_contains($bootstrap, 'setAuditSafetyNet(new App\\Support\\ActivityAuditSafetyNet('),

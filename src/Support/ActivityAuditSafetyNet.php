@@ -212,28 +212,134 @@ final class ActivityAuditSafetyNet
         }
 
         try {
-            if ($this->requestAlreadyLogged($snapshot, $actor)) {
-                return;
+            if (!$this->requestAlreadyLogged($snapshot, $actor)) {
+                $this->insertEntry($actor, self::describe($method, $routePath, $params, $body, $result));
             }
-
-            $entry = self::describe($method, $routePath, $params, $body, $result);
-            $stmt = $this->pdo->prepare(
-                'INSERT INTO tblaudit_trail
-                    (lmain_id, luser_id, lpage, laction, lrefno, lreason, ldatetime)
-                 VALUES
-                    (:main_id, :user_id, :page, :action, :refno, :reason, NOW())'
-            );
-            $stmt->execute([
-                'main_id' => $actor['main_id'],
-                'user_id' => $actor['user_id'],
-                'page' => $entry['page'],
-                'action' => $entry['action'],
-                'refno' => $entry['refno'],
-                'reason' => $entry['reason'] !== '' ? $entry['reason'] : null,
-            ]);
+            $this->recordTargets($snapshot, $actor, $method, $routePath, self::targetRefs($params, $body, $result));
         } catch (Throwable) {
             // Logging must never undo or fail an action that already succeeded.
         }
+    }
+
+    /**
+     * @param array{user_id:int, main_id:int} $actor
+     * @param array{page:string, action:string, refno:string, reason:string} $entry
+     */
+    private function insertEntry(array $actor, array $entry): void
+    {
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO tblaudit_trail
+                (lmain_id, luser_id, lpage, laction, lrefno, lreason, ldatetime)
+             VALUES
+                (:main_id, :user_id, :page, :action, :refno, :reason, NOW())'
+        );
+        $stmt->execute([
+            'main_id' => $actor['main_id'],
+            'user_id' => $actor['user_id'],
+            'page' => $entry['page'],
+            'action' => $entry['action'],
+            'refno' => $entry['refno'],
+            'reason' => $entry['reason'] !== '' ? $entry['reason'] : null,
+        ]);
+    }
+
+    /**
+     * Staff Activity links: remembers where each Activity Logs row this request
+     * created happened (route, its IDs, the new record's ID) — including rows the
+     * endpoint logged itself — so the timeline can open the exact record and item.
+     *
+     * @param array{user_id:int, main_id:int} $actor
+     * @param array<string,string> $refs
+     */
+    private function recordTargets(int $snapshot, array $actor, string $method, string $routePath, array $refs): void
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT lid FROM tblaudit_trail
+             WHERE lid > :snapshot AND lmain_id = :main_id AND luser_id = :user_id
+             ORDER BY lid LIMIT 50'
+        );
+        $stmt->bindValue('snapshot', $snapshot, PDO::PARAM_INT);
+        $stmt->bindValue('main_id', $actor['main_id'], PDO::PARAM_INT);
+        $stmt->bindValue('user_id', $actor['user_id'], PDO::PARAM_INT);
+        $stmt->execute();
+        $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        if ($ids === []) {
+            return;
+        }
+
+        $insert = $this->pdo->prepare(
+            'INSERT IGNORE INTO tblaudit_target (audit_id, method, route, refs) VALUES (:id, :method, :route, :refs)'
+        );
+        $json = json_encode($refs, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+        foreach ($ids as $id) {
+            $insert->execute([
+                'id' => (int) $id,
+                'method' => $method,
+                'route' => substr($routePath, 0, 200),
+                'refs' => $json,
+            ]);
+        }
+    }
+
+    /** Body fields that identify the record an action touched (IDs only, never content). */
+    private const TARGET_BODY_KEYS = [
+        'id', 'contact_id', 'contactId', 'customer_id', 'customerId', 'session_id', 'sessionId',
+        'report_id', 'reportId', 'refno', 'collection_refno', 'folder_id', 'folderId',
+        'subject_id', 'subjectId', 'parent_id', 'request_id', 'requestId', 'keep_id', 'target_id',
+    ];
+
+    /** Result fields that hold the ID of a record the request created. */
+    private const CREATED_ID_KEYS = ['id', 'refno', 'lrefno', 'lid', 'message_id', 'item_id'];
+
+    /**
+     * IDs that pin down where an action happened: route params, ID fields from the
+     * body, and the created record's ID (`created`).
+     *
+     * @param array<string,string> $params
+     * @param array<string,mixed> $body
+     * @return array<string,string>
+     */
+    public static function targetRefs(array $params, array $body, mixed $result): array
+    {
+        $refs = [];
+        foreach ($params as $name => $value) {
+            $value = trim(rawurldecode((string) $value));
+            if ($value !== '') {
+                $refs[(string) $name] = substr($value, 0, 120);
+            }
+        }
+        foreach (self::TARGET_BODY_KEYS as $key) {
+            $value = $body[$key] ?? null;
+            if ((is_string($value) || is_int($value)) && trim((string) $value) !== '' && !isset($refs[$key])) {
+                $refs[$key] = substr(trim((string) $value), 0, 120);
+            }
+        }
+        $created = self::createdId($result);
+        if ($created !== '') {
+            $refs['created'] = $created;
+        }
+
+        return $refs;
+    }
+
+    private static function createdId(mixed $result): string
+    {
+        if (!is_array($result)) {
+            return '';
+        }
+        foreach ([$result['item'] ?? null, $result['data'] ?? null, $result['message'] ?? null, $result] as $candidate) {
+            if (!is_array($candidate)) {
+                continue;
+            }
+            foreach (self::CREATED_ID_KEYS as $key) {
+                $value = $candidate[$key] ?? null;
+                if ((is_string($value) || is_int($value)) && trim((string) $value) !== '') {
+                    return substr(trim((string) $value), 0, 120);
+                }
+            }
+        }
+
+        return '';
     }
 
     /** @param array{user_id:int, main_id:int} $actor */
