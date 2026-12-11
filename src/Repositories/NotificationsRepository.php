@@ -41,10 +41,12 @@ final class NotificationsRepository
         int $limit = 50,
         ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS,
         array $jobTypes = [],
-        ?string $category = null
+        ?string $category = null,
+        array $search = []
     ): array
     {
-        $cutoff = $this->resolveCutoffDate($maxAgeDays);
+        // A chosen date searches that date even when it is older than the bell's usual window.
+        $cutoff = self::hasDateFilter($search) ? null : $this->resolveCutoffDate($maxAgeDays);
         $filterParams = [];
         $sql = 'SELECT *
                 FROM tblnotifications
@@ -56,6 +58,7 @@ final class NotificationsRepository
         }
 
         $sql .= $this->buildJobTypeFilterSql($jobTypes, $category, $filterParams);
+        $sql .= $this->buildSearchFilterSql($search, $filterParams);
 
         $sql .= '
              ORDER BY
@@ -151,6 +154,86 @@ final class NotificationsRepository
         }
 
         return $sql;
+    }
+
+    /**
+     * Unread notifications matching a saved filter (favourite chips in the bell).
+     *
+     * @param array{job_types?: list<string>, category?: ?string, search?: array<string, mixed>} $filter
+     */
+    public function countUnreadMatching(string $userId, array $filter, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): int
+    {
+        $search = (array) ($filter['search'] ?? []);
+        $cutoff = self::hasDateFilter($search) ? null : $this->resolveCutoffDate($maxAgeDays);
+        $params = [':user_id' => $userId];
+        $sql = 'SELECT COUNT(*) FROM tblnotifications WHERE luserid = :user_id AND lstatus = 1';
+        if ($cutoff !== null) {
+            $sql .= ' AND (ldatetime IS NULL OR ldatetime >= :cutoff)';
+            $params[':cutoff'] = $cutoff;
+        }
+        $sql .= $this->buildJobTypeFilterSql((array) ($filter['job_types'] ?? []), $filter['category'] ?? null, $params);
+        $sql .= $this->buildSearchFilterSql($search, $params);
+        $stmt = $this->db->pdo()->prepare($sql);
+        $stmt->execute($params);
+
+        return (int) ($stmt->fetchColumn() ?: 0);
+    }
+
+    /** @param array<string, mixed> $search */
+    private static function hasDateFilter(array $search): bool
+    {
+        return ($search['date_from'] ?? '') !== '' || ($search['date_to'] ?? '') !== '';
+    }
+
+    /**
+     * Bell search: text in the title or message, staff (actor id, or the name in
+     * the message so system summaries about a person match), and a date range.
+     * Staff entries OR together; the groups AND together. Columns are latin1,
+     * so convert before comparing with utf8mb4 parameters (MySQL 8.0).
+     *
+     * @param array{q?: string, actor_ids?: list<string>, actor_names?: list<string>, date_from?: string, date_to?: string} $search
+     */
+    private function buildSearchFilterSql(array $search, array &$params): string
+    {
+        $sql = '';
+        $text = trim((string) ($search['q'] ?? ''));
+        if ($text !== '') {
+            $params[':search_q1'] = '%' . self::escapeLike($text) . '%';
+            $params[':search_q2'] = $params[':search_q1'];
+            $sql .= " AND (CONVERT(COALESCE(ltitle, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE :search_q1"
+                . " OR CONVERT(COALESCE(lmessage, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE :search_q2)";
+        }
+
+        $staff = [];
+        foreach (array_values((array) ($search['actor_ids'] ?? [])) as $index => $actorId) {
+            $name = ':search_actor_' . $index;
+            $params[$name] = (string) $actorId;
+            $staff[] = "(CASE WHEN JSON_VALID(linv_session) THEN JSON_UNQUOTE(JSON_EXTRACT(linv_session, '$.ai')) END) = $name";
+        }
+        foreach (array_values((array) ($search['actor_names'] ?? [])) as $index => $actorName) {
+            $name = ':search_actor_name_' . $index;
+            $params[$name] = '%' . self::escapeLike((string) $actorName) . '%';
+            $staff[] = "CONVERT(COALESCE(lmessage, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE $name";
+        }
+        if ($staff !== []) {
+            $sql .= ' AND (' . implode(' OR ', $staff) . ')';
+        }
+
+        if (($search['date_from'] ?? '') !== '') {
+            $sql .= ' AND ldatetime >= :search_from';
+            $params[':search_from'] = $search['date_from'] . ' 00:00:00';
+        }
+        if (($search['date_to'] ?? '') !== '') {
+            $sql .= ' AND ldatetime <= :search_to';
+            $params[':search_to'] = $search['date_to'] . ' 23:59:59';
+        }
+
+        return $sql;
+    }
+
+    private static function escapeLike(string $value): string
+    {
+        return addcslashes($value, '\\%_');
     }
 
     public function getUnreadCount(string $userId, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): int
@@ -254,11 +337,12 @@ final class NotificationsRepository
         return $stmt->rowCount() > 0;
     }
 
-    public function markAllAsRead(string $userId, array $jobTypes = [], ?string $category = null): bool
+    public function markAllAsRead(string $userId, array $jobTypes = [], ?string $category = null, array $search = []): bool
     {
         $params = [':user_id' => $userId];
         $sql = 'UPDATE tblnotifications SET lstatus = 0 WHERE luserid = :user_id AND lstatus = 1'
-            . $this->buildJobTypeFilterSql($jobTypes, $category, $params);
+            . $this->buildJobTypeFilterSql($jobTypes, $category, $params)
+            . $this->buildSearchFilterSql($search, $params);
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($params);
 

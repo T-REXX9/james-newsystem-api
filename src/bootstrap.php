@@ -144,6 +144,7 @@ require __DIR__ . '/Repositories/CourierRepository.php';
 require __DIR__ . '/Repositories/PaymentTermRepository.php';
 require __DIR__ . '/Repositories/MessagesRepository.php';
 require __DIR__ . '/Repositories/NotificationsRepository.php';
+require __DIR__ . '/Repositories/NotificationFavoritesRepository.php';
 require __DIR__ . '/Repositories/ProfilesRepository.php';
 require __DIR__ . '/Repositories/DailyCallMonitoringRepository.php';
 require __DIR__ . '/Repositories/CallReportRepository.php';
@@ -218,6 +219,7 @@ require __DIR__ . '/Controllers/CourierController.php';
 require __DIR__ . '/Controllers/PaymentTermController.php';
 require __DIR__ . '/Controllers/MessagesController.php';
 require __DIR__ . '/Controllers/NotificationsController.php';
+require __DIR__ . '/Controllers/NotificationFavoritesController.php';
 require __DIR__ . '/Controllers/ProfilesController.php';
 require __DIR__ . '/Controllers/DailyCallMonitoringController.php';
 require __DIR__ . '/Controllers/IncidentAttachmentController.php';
@@ -367,6 +369,7 @@ function app_router(): Router
     $paymentTermController = new PaymentTermController(new App\Repositories\PaymentTermRepository($db));
     $messagesController = new MessagesController(new App\Repositories\MessagesRepository($db));
     $notificationsController = new NotificationsController(new App\Repositories\NotificationsRepository($db));
+    $notificationFavoritesController = new App\Controllers\NotificationFavoritesController(new App\Repositories\NotificationFavoritesRepository($db));
     $profilesController = new ProfilesController(new App\Repositories\ProfilesRepository($db));
     $internalChatController = new InternalChatController(
         new App\Repositories\InternalChatRepository($db, $internalChatReactionStore, $internalChatReplyStore),
@@ -1098,6 +1101,9 @@ function app_router(): Router
     $router->get('/api/v1/notifications', $requireBearerAuth([$notificationsController, 'list']));
     $router->get('/api/v1/notifications/unread-count', $requireBearerAuth([$notificationsController, 'unreadCount']));
     $router->get('/api/v1/notifications/job-types', $requireBearerAuth([$notificationsController, 'jobTypes']));
+    $router->post('/api/v1/notifications/filter-counts', $requireBearerAuth([$notificationsController, 'filterCounts']));
+    $router->get('/api/v1/notifications/favorites', $requireBearerAuthWithClaims([$notificationFavoritesController, 'index']));
+    $router->patch('/api/v1/notifications/favorites', $requireBearerAuthWithClaims([$notificationFavoritesController, 'update']));
     $router->post('/api/v1/notifications', $requireBearerAuth([$notificationsController, 'create']));
     $router->patch('/api/v1/notifications/{id}/read', $requireBearerAuth([$notificationsController, 'markAsRead']));
     $router->post('/api/v1/notifications/mark-all-read', $requireBearerAuth([$notificationsController, 'markAllAsRead']));

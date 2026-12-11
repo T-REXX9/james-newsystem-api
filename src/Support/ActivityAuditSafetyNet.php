@@ -39,6 +39,8 @@ final class ActivityAuditSafetyNet
         'DELETE /api/v1/notifications/{id}',
         'POST /api/v1/notifications/workflow-dispatch',
         'POST /api/v1/notifications/inventory-alerts/scan',
+        'POST /api/v1/notifications/filter-counts',
+        'PATCH /api/v1/notifications/favorites',
         'PATCH /api/v1/daily-call-monitoring/customers/{contactId}/sales-report-conversation/read',
         'PATCH /api/v1/daily-call-monitoring/call-report-threads/{threadId}/read',
         'POST /api/v1/daily-call-monitoring/sales-report-attachments/upload',

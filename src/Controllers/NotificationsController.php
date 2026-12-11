@@ -11,6 +11,8 @@ final class NotificationsController
 {
     private const DEFAULT_MAX_AGE_DAYS = 10;
 
+    private const MAX_FILTER_COUNTS = 5;
+
     public function __construct(private readonly NotificationsRepository $repo)
     {
     }
@@ -30,7 +32,8 @@ final class NotificationsController
                 $limit,
                 $maxAgeDays,
                 $this->parseJobTypes($query['job_type'] ?? null),
-                $this->parseCategory($query['category'] ?? null)
+                $this->parseCategory($query['category'] ?? null),
+                self::parseSearch($query)
             ),
         ];
     }
@@ -103,9 +106,90 @@ final class NotificationsController
         $this->repo->markAllAsRead(
             $userId,
             $this->parseJobTypes($body['job_type'] ?? $query['job_type'] ?? null),
-            $this->parseCategory($body['category'] ?? $query['category'] ?? null)
+            $this->parseCategory($body['category'] ?? $query['category'] ?? null),
+            self::parseSearch($body + $query)
         );
         return ['success' => true];
+    }
+
+    /**
+     * Unread count for each saved bell filter (favourite chips). Body:
+     * {user_id, filters: [{job_type, category, q, actor_id, actor_name, date_from, date_to}]}.
+     */
+    public function filterCounts(array $params = [], array $query = [], array $body = []): array
+    {
+        $userId = trim((string) ($body['user_id'] ?? $query['user_id'] ?? ''));
+        if ($userId === '') {
+            throw new HttpException(422, 'user_id is required');
+        }
+        $filters = $body['filters'] ?? null;
+        if (!is_array($filters) || !array_is_list($filters) || count($filters) > self::MAX_FILTER_COUNTS) {
+            throw new HttpException(422, 'filters must be a list of up to ' . self::MAX_FILTER_COUNTS);
+        }
+
+        $counts = [];
+        foreach ($filters as $filter) {
+            $filter = is_array($filter) ? $filter : [];
+            $counts[] = $this->repo->countUnreadMatching($userId, [
+                'job_types' => $this->parseJobTypes($filter['job_type'] ?? null),
+                'category' => $this->parseCategory($filter['category'] ?? null),
+                'search' => self::parseSearch($filter),
+            ]);
+        }
+
+        return ['data' => $counts];
+    }
+
+    /**
+     * Bell search inputs: q (text), actor_id and actor_name (comma lists or
+     * arrays), date_from/date_to (YYYY-MM-DD). Invalid dates are rejected.
+     *
+     * @return array{q: string, actor_ids: list<string>, actor_names: list<string>, date_from: string, date_to: string}
+     */
+    public static function parseSearch(array $input): array
+    {
+        $list = static function (mixed $value, int $max, int $maxLength): array {
+            $values = is_array($value) ? $value : explode(',', (string) ($value ?? ''));
+            $out = [];
+            foreach ($values as $item) {
+                $item = trim(preg_replace('/\s+/', ' ', (string) $item) ?? '');
+                if ($item !== '' && strlen($item) <= $maxLength) {
+                    $out[] = $item;
+                }
+            }
+
+            return array_slice(array_values(array_unique($out)), 0, $max);
+        };
+        $date = static function (mixed $value, string $field): string {
+            $value = trim((string) ($value ?? ''));
+            if ($value === '') {
+                return '';
+            }
+            $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+            if ($parsed === false || $parsed->format('Y-m-d') !== $value) {
+                throw new HttpException(422, "$field must be a date (YYYY-MM-DD)");
+            }
+
+            return $value;
+        };
+
+        $from = $date($input['date_from'] ?? null, 'date_from');
+        $to = $date($input['date_to'] ?? null, 'date_to');
+        if ($from !== '' && $to !== '' && $from > $to) {
+            [$from, $to] = [$to, $from];
+        }
+        $text = trim(preg_replace('/\s+/', ' ', (string) ($input['q'] ?? '')) ?? '');
+
+        return [
+            'q' => substr($text, 0, 100),
+            'actor_ids' => array_values(array_filter(
+                $list($input['actor_id'] ?? null, 20, 20),
+                static fn (string $id): bool => preg_match('/^[A-Za-z0-9_-]+$/', $id) === 1
+            )),
+            'actor_names' => $list($input['actor_name'] ?? null, 20, 80),
+            'date_from' => $from,
+            'date_to' => $to,
+        ];
     }
 
     /** @return list<string> */
