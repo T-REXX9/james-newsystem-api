@@ -1103,6 +1103,7 @@ function app_router(): Router
     $router->get('/api/v1/notifications/job-types', $requireBearerAuth([$notificationsController, 'jobTypes']));
     $router->post('/api/v1/notifications/filter-counts', $requireBearerAuth([$notificationsController, 'filterCounts']));
     $router->get('/api/v1/notifications/favorites', $requireBearerAuthWithClaims([$notificationFavoritesController, 'index']));
+    $router->get('/api/v1/notifications/people', $requireBearerAuthWithClaims([$notificationFavoritesController, 'people']));
     $router->patch('/api/v1/notifications/favorites', $requireBearerAuthWithClaims([$notificationFavoritesController, 'update']));
     $router->post('/api/v1/notifications', $requireBearerAuth([$notificationsController, 'create']));
     $router->patch('/api/v1/notifications/{id}/read', $requireBearerAuth([$notificationsController, 'markAsRead']));

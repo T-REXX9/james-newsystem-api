@@ -40,6 +40,30 @@ final class NotificationFavoritesRepository
         ]);
     }
 
+    /**
+     * Active accounts of the company (owner and staff) for the bell's staff search.
+     *
+     * @return list<array{id: string, name: string}>
+     */
+    public function people(int $mainId): array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT lid, lfname, llname FROM tblaccount
+             WHERE (lid = :main1 OR lmother_id = :main2) AND COALESCE(lstatus, 0) = 1'
+        );
+        $stmt->execute(['main1' => $mainId, 'main2' => $mainId]);
+        $people = [];
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $name = trim(preg_replace('/\s+/', ' ', trim((string) $row['lfname']) . ' ' . trim((string) $row['llname'])) ?? '');
+            if ($name !== '') {
+                $people[] = ['id' => (string) $row['lid'], 'name' => $name];
+            }
+        }
+        usort($people, static fn (array $a, array $b): int => strcasecmp($a['name'], $b['name']));
+
+        return $people;
+    }
+
     private function ensureTable(): void
     {
         if (self::$tableReady) {

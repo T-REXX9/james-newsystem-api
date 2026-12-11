@@ -96,6 +96,10 @@ try {
     $check('favorite_needs_a_filter', $statusOf(fn () => $favorites->update([], [], $claims + ['favorites' => [['id' => 'x', 'name' => 'Empty', 'filter' => []]]])) === 422);
     $check('favorite_bad_preset', $statusOf(fn () => $favorites->update([], [], $claims + ['favorites' => [['id' => 'x', 'name' => 'X', 'filter' => ['date' => ['preset' => 'forever']]]]])) === 422);
     $check('favorites_scoped_per_user', $favorites->index([], [], ['__auth_claims' => ['sub' => 999303, 'main_userid' => $mainId]])['data'] === []);
+    $people = $favorites->people([], [], ['__auth_claims' => ['sub' => 1, 'main_userid' => 1]])['data'];
+    $names = array_column($people, 'name');
+    $check('people_lists_company_accounts_sorted', $people !== [] && $names === (static function (array $n): array { usort($n, 'strcasecmp'); return $n; })($names) && isset($people[0]['id']));
+    $check('people_other_company_empty', $favorites->people([], [], $claims)['data'] === []);
     $check('favorites_need_session', $statusOf(fn () => $favorites->index([], [], [])) === 401);
 } finally {
     $cleanup();

@@ -28,6 +28,14 @@ final class NotificationFavoritesController
         return ['data' => $this->repo->get($mainId, $userId)];
     }
 
+    /** Company accounts the bell can search by (staff suggestions). */
+    public function people(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId] = self::identity($body);
+
+        return ['data' => $this->repo->people($mainId)];
+    }
+
     public function update(array $params = [], array $query = [], array $body = []): array
     {
         [$mainId, $userId] = self::identity($body);
