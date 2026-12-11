@@ -45,8 +45,8 @@ final class NotificationsRepository
         array $search = []
     ): array
     {
-        // A chosen date searches that date even when it is older than the bell's usual window.
-        $cutoff = self::hasDateFilter($search) ? null : $this->resolveCutoffDate($maxAgeDays);
+        // A chosen date or typed text searches past the bell's usual window.
+        $cutoff = self::searchesAllHistory($search) ? null : $this->resolveCutoffDate($maxAgeDays);
         $filterParams = [];
         $sql = 'SELECT *
                 FROM tblnotifications
@@ -164,7 +164,7 @@ final class NotificationsRepository
     public function countUnreadMatching(string $userId, array $filter, ?int $maxAgeDays = self::DEFAULT_MAX_AGE_DAYS): int
     {
         $search = (array) ($filter['search'] ?? []);
-        $cutoff = self::hasDateFilter($search) ? null : $this->resolveCutoffDate($maxAgeDays);
+        $cutoff = self::searchesAllHistory($search) ? null : $this->resolveCutoffDate($maxAgeDays);
         $params = [':user_id' => $userId];
         $sql = 'SELECT COUNT(*) FROM tblnotifications WHERE luserid = :user_id AND lstatus = 1';
         if ($cutoff !== null) {
@@ -180,9 +180,15 @@ final class NotificationsRepository
     }
 
     /** @param array<string, mixed> $search */
-    private static function hasDateFilter(array $search): bool
+    /**
+     * A chosen date or typed text is a deliberate search, so it looks past the
+     * bell's usual window (a reference number may be weeks old).
+     */
+    private static function searchesAllHistory(array $search): bool
     {
-        return ($search['date_from'] ?? '') !== '' || ($search['date_to'] ?? '') !== '';
+        return ($search['date_from'] ?? '') !== ''
+            || ($search['date_to'] ?? '') !== ''
+            || trim((string) ($search['q'] ?? '')) !== '';
     }
 
     /**
@@ -196,12 +202,27 @@ final class NotificationsRepository
     private function buildSearchFilterSql(array $search, array &$params): string
     {
         $sql = '';
-        $text = trim((string) ($search['q'] ?? ''));
-        if ($text !== '') {
-            $params[':search_q1'] = '%' . self::escapeLike($text) . '%';
-            $params[':search_q2'] = $params[':search_q1'];
-            $sql .= " AND (CONVERT(COALESCE(ltitle, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE :search_q1"
-                . " OR CONVERT(COALESCE(lmessage, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE :search_q2)";
+        // Every typed word must appear (any order) in the title or message.
+        $words = array_slice(preg_split('/\s+/', trim((string) ($search['q'] ?? ''))) ?: [], 0, 8);
+        foreach (array_values(array_filter($words, static fn (string $word): bool => $word !== '')) as $index => $word) {
+            // [column expression template, LIKE pattern]; {c} is the column.
+            $patterns = [["CONVERT(COALESCE({c}, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci", '%' . self::escapeLike($word) . '%']];
+            // Reference numbers (INQ26-21416): match with or without the dash
+            // ("inq2621416", "inq-26-21416") and without the year ("inq21416", "inq20").
+            if (preg_match('/^([A-Za-z]{2,6})-?(\d+(?:-\d+)*)$/', $word, $ref) === 1) {
+                $compact = $ref[1] . str_replace('-', '', $ref[2]);
+                $patterns[] = ["REPLACE(CONVERT(COALESCE({c}, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci, '-', '')", '%' . $compact . '%'];
+                $patterns[] = ["CONVERT(COALESCE({c}, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci", '%' . $ref[1] . '__-' . str_replace('-', '', $ref[2]) . '%'];
+            }
+            $alternatives = [];
+            foreach ($patterns as $patternIndex => [$expression, $pattern]) {
+                foreach (['ltitle', 'lmessage'] as $column) {
+                    $name = ":search_q_{$index}_{$patternIndex}_{$column}";
+                    $params[$name] = $pattern;
+                    $alternatives[] = str_replace('{c}', $column, $expression) . " LIKE $name";
+                }
+            }
+            $sql .= ' AND (' . implode(' OR ', $alternatives) . ')';
         }
 
         $staff = [];

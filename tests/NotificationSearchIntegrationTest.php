@@ -66,6 +66,16 @@ try {
     $check('staff_and_type_combine', $titles($list(['actor_id' => '71', 'actor_name' => 'Jenny Mae', 'job_type' => 'daily_collection'])) === ['NS Collection one']);
     $check('date_reaches_past_window', $titles($list(['date_from' => $old, 'date_to' => $old])) === ['NS Old collection']);
     $check('utf8_text_on_latin1_column', $titles($list(['q' => 'Peñaflor', 'date_from' => $old])) === ['NS Old collection']);
+    $insert->execute([$userId, 'NS Inquiry converted', 'Sales Inquiry INQ26-20417 has been converted', "$old 11:00:00", 0, $mainId, $meta('sales_order', '72'), 'ns-5']);
+    $check('reference_without_year_finds_year_form', $titles($list(['q' => 'inq20'])) === ['NS Inquiry converted']);
+    $check('reference_with_dash_finds_year_form', $titles($list(['q' => 'INQ-204'])) === ['NS Inquiry converted']);
+    $check('reference_without_dash_matches', $titles($list(['q' => 'inq2620417'])) === ['NS Inquiry converted']);
+    $check('reference_without_year_matches', $titles($list(['q' => 'INQ20417'])) === ['NS Inquiry converted']);
+    $check('full_reference_still_matches', $titles($list(['q' => 'inq26-20417'])) === ['NS Inquiry converted']);
+    $check('text_searches_past_window', $titles($list(['q' => 'converted'])) === ['NS Inquiry converted']);
+    $check('words_match_in_any_order', $titles($list(['q' => 'entry jenny'])) === ['NS Collection one', 'NS Old collection'] || $titles($list(['q' => 'entry jenny'])) === ['NS Old collection', 'NS Collection one']);
+    $check('every_word_must_match', $titles($list(['q' => 'jenny approved'])) === []);
+    $pdo->prepare('DELETE FROM tblnotifications WHERE luserid = ? AND lrefno = ?')->execute([$userId, 'ns-5']);
     $check('swapped_dates_still_work', count($list(['date_from' => $today, 'date_to' => $old])['data']) === 4);
     $check('bad_date_422', $statusOf(fn () => $list(['date_from' => '2026-02-31'])) === 422);
 
