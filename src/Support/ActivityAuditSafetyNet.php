@@ -25,6 +25,8 @@ final class ActivityAuditSafetyNet
      */
     private const SKIPPED_ROUTES = [
         'POST /api/v1/activity-logs',
+        'POST /api/v1/page-visits',
+        'POST /api/v1/page-visits/heartbeat',
         'POST /api/v1/auth/login',
         'POST /api/v1/auth/logout',
         'POST /api/v1/internal-chat/conversations/{conversationKey}/read',

@@ -17,6 +17,7 @@ use App\Controllers\CustomerMergeController;
 use App\Controllers\CustomerGroupController;
 use App\Controllers\AdjustmentEntryController;
 use App\Controllers\ActivityLogController;
+use App\Controllers\PageActivityController;
 use App\Controllers\AccessGroupController;
 use App\Controllers\DailyCallMonitoringController;
 use App\Controllers\IncidentAttachmentController;
@@ -131,6 +132,7 @@ require __DIR__ . '/Repositories/CustomerGroupRepository.php';
 require __DIR__ . '/Repositories/AdjustmentEntryRepository.php';
 require __DIR__ . '/Repositories/ApproverRepository.php';
 require __DIR__ . '/Repositories/ActivityLogRepository.php';
+require __DIR__ . '/Repositories/PageActivityRepository.php';
 require __DIR__ . '/Repositories/AccessGroupRepository.php';
 require __DIR__ . '/Repositories/AccountsReceivableRepository.php';
 require __DIR__ . '/Repositories/CollectionRepository.php';
@@ -202,6 +204,7 @@ require __DIR__ . '/Controllers/CustomerGroupController.php';
 require __DIR__ . '/Controllers/AdjustmentEntryController.php';
 require __DIR__ . '/Controllers/ApproverController.php';
 require __DIR__ . '/Controllers/ActivityLogController.php';
+require __DIR__ . '/Controllers/PageActivityController.php';
 require __DIR__ . '/Controllers/AccessGroupController.php';
 require __DIR__ . '/Controllers/AccountsReceivableController.php';
 require __DIR__ . '/Controllers/CollectionController.php';
@@ -337,6 +340,7 @@ function app_router(): Router
     $adjustmentEntryController = new AdjustmentEntryController(new App\Repositories\AdjustmentEntryRepository($db), $mergeRedirects);
     $approverController = new ApproverController(new App\Repositories\ApproverRepository($db));
     $activityLogController = new ActivityLogController(new App\Repositories\ActivityLogRepository($db));
+    $pageActivityController = new PageActivityController(new App\Repositories\PageActivityRepository($db));
     $tokenService = new TokenService($config->authSecret, $config->authTokenTtlSeconds);
     $internalChatRealtimeNotifier = new InternalChatRealtimeNotifier(
         (string) Env::get('INTERNAL_CHAT_SOCKET_NOTIFY_URL', 'http://127.0.0.1:8082/internal-chat/events'),
@@ -922,6 +926,8 @@ function app_router(): Router
     $router->get('/api/v1/recycle-bin', $requireBearerAuthWithClaims([$customerWorkflowController, 'recycleBin']));
     $router->post('/api/v1/recycle-bin/{type}/{itemId}/restore', $requireActionAuth([$customerWorkflowController, 'restoreRecycleBinItem'], 'Recycle Bin', 'edit'));
     $router->post('/api/v1/activity-logs', $requireBearerAuthWithClaims([$customerWorkflowController, 'logActivity']));
+    $router->post('/api/v1/page-visits', $requireBearerAuthWithClaims([$pageActivityController, 'recordVisit']));
+    $router->post('/api/v1/page-visits/heartbeat', $requireBearerAuthWithClaims([$pageActivityController, 'heartbeat']));
     $router->get('/api/v1/customer-workflows/{contactId}/inquiries', $requireBearerAuthWithClaims([$customerWorkflowController, 'inquiries']));
     $router->get('/api/v1/customer-workflows/{contactId}/returns', $requireBearerAuthWithClaims([$customerWorkflowController, 'returns']));
     $router->get('/api/v1/customer-workflows/requests', $requireBearerAuthWithClaims([$customerWorkflowController, 'allRequests']));
