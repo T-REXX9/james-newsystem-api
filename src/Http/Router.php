@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Support\ActivityAuditSafetyNet;
+use App\Support\ReadActivityRecorder;
 use App\Support\Exceptions\HttpException;
 use Throwable;
 
@@ -15,9 +16,16 @@ final class Router
 
     private ?ActivityAuditSafetyNet $auditSafetyNet = null;
 
+    private ?ReadActivityRecorder $readRecorder = null;
+
     public function setAuditSafetyNet(ActivityAuditSafetyNet $auditSafetyNet): void
     {
         $this->auditSafetyNet = $auditSafetyNet;
+    }
+
+    public function setReadRecorder(ReadActivityRecorder $readRecorder): void
+    {
+        $this->readRecorder = $readRecorder;
     }
 
     public function get(string $path, callable $handler): void
@@ -77,6 +85,13 @@ final class Router
                 $auditSnapshot = $auditNet?->begin();
                 $result = ($route['handler'])($params, $query, $body);
                 $auditNet?->complete($auditSnapshot, $method, $route['path'], $params, $body, $result);
+                if ($this->readRecorder !== null && !ActivityAuditSafetyNet::isWriteMethod($method)) {
+                    try {
+                        $this->readRecorder->record($method, $route['path'], $params, $query);
+                    } catch (Throwable) {
+                        // Staff Activity logging must never fail or change a read response.
+                    }
+                }
                 if ($result === null && headers_sent()) {
                     return;
                 }

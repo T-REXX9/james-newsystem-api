@@ -111,6 +111,7 @@ require __DIR__ . '/Support/PurchasedItemMatcher.php';
 require __DIR__ . '/Support/ReturnToSupplierStockPolicy.php';
 require __DIR__ . '/Support/AuditTrailWriter.php';
 require __DIR__ . '/Support/ActivityAuditSafetyNet.php';
+require __DIR__ . '/Support/ReadActivityRecorder.php';
 require __DIR__ . '/Support/RecordImageValidator.php';
 require __DIR__ . '/Support/ReceivingDateSql.php';
 require __DIR__ . '/Support/ReferenceDateSql.php';
@@ -922,6 +923,7 @@ function app_router(): Router
     $customerWorkflowController = new App\Controllers\CustomerWorkflowController($db, $authRepo, $mergeRedirects);
     $router = new Router();
     $router->setAuditSafetyNet(new App\Support\ActivityAuditSafetyNet($db->pdo()));
+    $router->setReadRecorder(new App\Support\ReadActivityRecorder($db->pdo(), $tokenService));
     $router->get('/api/v1/health', [$healthController, 'index']);
     $router->get('/api/v1/recycle-bin', $requireBearerAuthWithClaims([$customerWorkflowController, 'recycleBin']));
     $router->post('/api/v1/recycle-bin/{type}/{itemId}/restore', $requireActionAuth([$customerWorkflowController, 'restoreRecycleBinItem'], 'Recycle Bin', 'edit'));

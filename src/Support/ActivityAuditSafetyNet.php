@@ -172,6 +172,12 @@ final class ActivityAuditSafetyNet
         self::$actor = null;
     }
 
+    /** @return array{user_id:int, main_id:int}|null The signed-in user of this request, if verified. */
+    public static function actor(): ?array
+    {
+        return self::$actor;
+    }
+
     public static function isWriteMethod(string $method): bool
     {
         return in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true);
@@ -257,7 +263,7 @@ final class ActivityAuditSafetyNet
             static fn (string $segment): bool => $segment !== ''
         ));
         $root = $segments[0] ?? '';
-        $page = self::PAGE_NAMES[$root] ?? self::titleCase($root !== '' ? $root : 'System');
+        $page = self::pageNameForRoute($routePath);
 
         $literals = [];
         foreach (array_slice($segments, 1) as $segment) {
@@ -310,6 +316,21 @@ final class ActivityAuditSafetyNet
             // ASCII only: tblaudit_trail is not UTF-8.
             'reason' => implode(' - ', $reasonParts),
         ];
+    }
+
+    /** Activity Logs page name for a route, from its root segment. */
+    public static function pageNameForRoute(string $routePath): string
+    {
+        $path = preg_replace('#^/api/v\d+/#', '', $routePath) ?? $routePath;
+        $root = '';
+        foreach (explode('/', $path) as $segment) {
+            if ($segment !== '') {
+                $root = $segment;
+                break;
+            }
+        }
+
+        return self::PAGE_NAMES[$root] ?? self::titleCase($root !== '' ? $root : 'System');
     }
 
     /**
