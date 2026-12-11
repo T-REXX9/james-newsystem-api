@@ -11,6 +11,12 @@ use PDO;
 
 final class CallReportRepository
 {
+    /**
+     * Call Reports older than this never count as unread (client request:
+     * start unread from Dec 1, 2026 so the migrated backlog is left out).
+     */
+    private const UNREAD_SINCE = '2026-12-01 00:00:00';
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -935,6 +941,7 @@ final class CallReportRepository
             $contactFilter = 'AND t.contact_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
             $params = array_merge($params, $ids);
         }
+        $params[] = self::UNREAD_SINCE;
         $params[] = $viewerUserId;
         $restrictToKnown = $ids !== null;
 
@@ -947,6 +954,7 @@ WHERE t.main_id = ?
   $contactFilter
   AND t.report_deleted_at IS NULL
   AND m.deleted_at IS NULL
+  AND m.created_at >= ?
   AND m.sender_user_id <> ?
   AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at)
 GROUP BY t.contact_id";
@@ -970,6 +978,7 @@ WHERE t.main_id = ?
   $contactFilter
   AND t.report_deleted_at IS NULL
   AND TRIM(COALESCE(t.report_body, '')) <> ''
+  AND t.created_at >= ?
   AND t.agent_user_id <> ?
   AND (r.last_read_at IS NULL OR t.created_at > r.last_read_at)
 GROUP BY t.contact_id";
