@@ -28,6 +28,8 @@ $check = static function (string $name, bool $ok, mixed $got = null) use (&$pass
 $cleanup = static function () use ($pdo, $mainId): void {
     $pdo->prepare('DELETE m FROM call_report_messages m JOIN call_report_threads t ON t.id = m.thread_id WHERE t.main_id = ?')->execute([$mainId]);
     $pdo->prepare('DELETE FROM call_report_threads WHERE main_id = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM tblpatient WHERE lmain_id = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM daily_call_qa_subjects WHERE main_id = ?')->execute([$mainId]);
 };
 $link = static function (array $event) use ($resolver, $mainId, $userId): ?array {
     return $resolver->resolve($mainId, $userId, [$event])[0]['link'] ?? null;
@@ -69,11 +71,23 @@ try {
     $check('new incident report opens Incident Reports tab at that report',
         $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'incident', 'focusId' => 'IR-9']], $got);
 
-    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard', 'action' => 'Update Call Playbook Subjects',
-        'refno' => '4', 'target_route' => '/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}',
-        'target_refs' => json_encode(['subjectId' => '4'])]);
+    $insertSubject = $pdo->prepare(
+        "INSERT INTO daily_call_qa_subjects (main_id, folder_id, question, answer, sort_order, version, created_by, updated_by, deleted_at)
+         VALUES (?, 0, 'Q', 'A', 0, 1, ?, ?, ?)"
+    );
+    $insertSubject->execute([$mainId, $userId, $userId, null]);
+    $subjectId = (string) $pdo->lastInsertId();
+    $insertSubject->execute([$mainId, $userId, $userId, '2026-12-11 10:30:00']);
+    $deletedSubjectId = (string) $pdo->lastInsertId();
+    $subjectLink = static fn (string $id) => $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
+        'action' => 'Update Call Playbook Subjects', 'refno' => $id,
+        'target_route' => '/api/v1/daily-call-monitoring/call-playbook/subjects/{subjectId}',
+        'target_refs' => json_encode(['subjectId' => $id])]);
+    $got = $subjectLink($subjectId);
     $check('playbook subject opens Q&A Training at that subject',
-        $got === ['tab' => 'home', 'payload' => ['workspace' => 'training', 'subjectId' => '4']], $got);
+        $got === ['tab' => 'home', 'payload' => ['workspace' => 'training', 'subjectId' => $subjectId]], $got);
+    $got = $subjectLink($deletedSubjectId);
+    $check('deleted playbook subject has no link', $got === null, $got);
 
     $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Payment Terms', 'action' => 'Update',
         'refno' => '11', 'target_route' => '/api/v1/payment-terms/{termId}', 'target_refs' => json_encode(['termId' => '11'])]);
@@ -109,6 +123,26 @@ try {
         'target_refs' => json_encode(['customer' => $contact])]);
     $check('a call opens the report filed for it',
         $got === ['tab' => 'home', 'payload' => ['contactId' => $contact, 'detailTab' => 'sales-report', 'activityRef' => 'report:' . $threadId]], $got);
+
+    // Older Customer Database rows keep the company name, not the customer's ID.
+    $insertCustomer = $pdo->prepare(
+        'INSERT INTO tblpatient (lmain_id, lsessionid, lcompany, lencoded_by, ldatetime, ldeleted) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $insertCustomer->execute([$mainId, 'SALINK-C1', 'Salink Unique Co', 5, '2026-11-01 08:00:00', 0]);
+    $insertCustomer->execute([$mainId, 'SALINK-C2', 'Salink Twin Co', 5, '2026-11-01 08:00:00', 0]);
+    $insertCustomer->execute([$mainId, 'SALINK-C3', 'Salink Twin Co', $userId, '2026-12-11 11:00:20', 0]);
+    $insertCustomer->execute([$mainId, 'SALINK-C4', 'Salink Gone Co', $userId, '2026-12-11 11:00:20', 1]);
+    $customerLink = static fn (string $action, string $name) => $link(['kind' => 'action', 'at' => '2026-12-11 11:00:00',
+        'page' => 'Customer Database', 'action' => $action, 'refno' => $name]);
+    $toCustomer = static fn (string $id) => ['tab' => 'sales-database-customer-database', 'payload' => ['contactId' => $id, 'detailTab' => 'profile']];
+    $got = $customerLink('Update', 'Salink Unique Co');
+    $check('older customer entry opens the customer by its name', $got === $toCustomer('SALINK-C1'), $got);
+    $got = $customerLink('Create - Duplicate Override', 'Salink Twin Co');
+    $check('shared name opens the customer this staff member created', $got === $toCustomer('SALINK-C3'), $got);
+    $got = $customerLink('Update', 'Salink Twin Co');
+    $check('shared name on an update has no link rather than a guess', $got === null, $got);
+    $got = $customerLink('Create', 'Salink Gone Co');
+    $check('deleted customer has no link', $got === null, $got);
 
     $check('deleted record has no link', $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
         'action' => 'Update Incident Reports Decision', 'refno' => 'NO-SUCH-REPORT']) === null);

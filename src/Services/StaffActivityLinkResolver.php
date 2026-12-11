@@ -134,16 +134,17 @@ final class StaffActivityLinkResolver
             return self::customerTab($contact, 'overview', '');
         }
         if ($route === 'daily-call-monitoring/call-bookmark') {
-            return $contact !== '' ? self::dailyCall(['workspace' => 'customers', 'rowId' => $contact]) : self::dailyCall(['workspace' => 'customers']);
+            // The bookmark marks the customer the staff member stopped at.
+            return $contact !== '' ? self::customerTab($contact, 'overview', '') : self::dailyCall(['workspace' => 'customers']);
         }
         if (str_starts_with($route, 'daily-call-monitoring/call-playbook/subjects')) {
-            return self::playbook('subjectId', $refs['subjectId'] ?? $created);
+            return $this->playbook('subjectId', $refs['subjectId'] ?? $created);
         }
         if (str_starts_with($route, 'daily-call-monitoring/call-playbook/folders')) {
-            return self::playbook('folderId', $refs['folderId'] ?? $created);
+            return $this->playbook('folderId', $refs['folderId'] ?? $created);
         }
         if (str_starts_with($route, 'daily-call-monitoring/call-playbook/attachment-uploads')) {
-            return self::playbook('subjectId', $refs['subject_id'] ?? $refs['subjectId'] ?? '');
+            return $this->playbook('subjectId', $refs['subject_id'] ?? $refs['subjectId'] ?? '');
         }
         if ($route === 'daily-call-monitoring/call-scripts') {
             return self::dailyCall(['workspace' => 'scripts']);
@@ -239,13 +240,13 @@ final class StaffActivityLinkResolver
                 return self::dailyCall(['workspace' => 'customers']);
             }
             if (str_contains($action, 'call playbook subjects')) {
-                return self::playbook('subjectId', $refno);
+                return $this->playbook('subjectId', $refno);
             }
             if (str_contains($action, 'call playbook folders')) {
-                return self::playbook('folderId', $refno);
+                return $this->playbook('folderId', $refno);
             }
             if (str_contains($action, 'call playbook')) {
-                return self::playbook('subjectId', '');
+                return $this->playbook('subjectId', '');
             }
             if ($action === 'update call scripts') {
                 return self::dailyCall(['workspace' => 'scripts']);
@@ -272,7 +273,8 @@ final class StaffActivityLinkResolver
             return self::product($this->lookup('product_by_code', $refno));
         }
         if ($page === 'customer database' && $refno !== '' && $action !== 'delete') {
-            return self::customerDatabase($refno, 'profile');
+            // Older rows keep the company name; the page opens by the customer's ID.
+            return self::customerDatabase($this->customerByName($userId, $refno, $action, $at), 'profile');
         }
         if ($page === 'customer merge' && preg_match('/survivor=(\S+)/', $detail, $m) === 1) {
             return self::customerDatabase($m[1], 'profile');
@@ -354,10 +356,42 @@ final class StaffActivityLinkResolver
         return self::dailyCall(array_filter(['contactId' => $contactId, 'detailTab' => $tab, 'focusId' => $focusId]));
     }
 
-    /** @return array{tab: string, payload: array<string, string>} */
-    private static function playbook(string $key, string $id): array
+    /**
+     * Q&A Training at that subject or folder; none once it has been deleted.
+     *
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function playbook(string $key, string $id): ?array
     {
+        if ($id !== '' && !isset($this->livePlaybook($key)[$id])) {
+            return null;
+        }
         return self::dailyCall(array_filter(['workspace' => 'training', $key => $id]));
+    }
+
+    /** @var array<string, array<string, true>> subjectId|folderId => IDs not deleted */
+    private array $playbookIds = [];
+
+    private int $playbookMainId = 0;
+
+    /** @return array<string, true> */
+    private function livePlaybook(string $key): array
+    {
+        if (!isset($this->playbookIds[$key])) {
+            $this->playbookIds[$key] = [];
+            $table = $key === 'folderId' ? 'daily_call_qa_folders' : 'daily_call_qa_subjects';
+            try {
+                $stmt = $this->pdo->prepare("SELECT CAST(id AS CHAR) FROM $table WHERE main_id = ? AND deleted_at IS NULL");
+                $stmt->execute([$this->playbookMainId]);
+                foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
+                    $this->playbookIds[$key][(string) $id] = true;
+                }
+            } catch (Throwable) {
+                // A missing table only means fewer exact links.
+            }
+        }
+
+        return $this->playbookIds[$key];
     }
 
     /**
@@ -398,10 +432,13 @@ final class StaffActivityLinkResolver
     /** Loads every lookup the events need with one query per kind. */
     private function prefetch(int $mainId, int $userId, array $events): void
     {
+        $this->playbookMainId = $mainId;
+        $this->playbookIds = [];
         $want = [
             'thread_contact' => [], 'incident_contact' => [], 'log_contact' => [], 'payment_collection' => [],
             'collection_by_no' => [], 'product_by_code' => [],
         ];
+        $customerNames = [];
         foreach ($events as $event) {
             $refs = self::decodeRefs($event['target_refs'] ?? '');
             $route = self::stripVersion((string) ($event['target_route'] ?? ''));
@@ -423,6 +460,9 @@ final class StaffActivityLinkResolver
             if ($route === '' && $page === 'product database' && $refno !== '') {
                 $want['product_by_code'][] = $refno;
             }
+            if ($route === '' && $page === 'customer database' && $refno !== '') {
+                $customerNames[] = $refno;
+            }
             if ($route === '' && $page === 'daily call monitoring dashboard' && $refno !== '') {
                 if ($action === 'add incident reports' || str_starts_with($action, 'update incident reports')) {
                     $want['incident_contact'][] = $refno;
@@ -442,6 +482,7 @@ final class StaffActivityLinkResolver
             'product_by_code' => 'SELECT litemcode, lsession FROM tblinventory_item WHERE lmain_id = ? AND litemcode IN (%1$s)
                                   UNION ALL SELECT lsession, lsession FROM tblinventory_item WHERE lmain_id = ? AND lsession IN (%1$s)',
         ];
+        $this->prefetchCustomers($mainId, $customerNames);
         foreach ($want as $kind => $ids) {
             $ids = array_values(array_unique(array_filter(array_map('strval', $ids), static fn (string $id): bool => $id !== '')));
             $this->cache[$kind] ??= [];
@@ -459,6 +500,65 @@ final class StaffActivityLinkResolver
                 // A missing table only means fewer exact links.
             }
         }
+    }
+
+    /** @var array<string, list<array{id: string, by: int, at: string}>> company name or ID => live customers */
+    private array $customers = [];
+
+    /** @param list<string> $names */
+    private function prefetchCustomers(int $mainId, array $names): void
+    {
+        $names = array_values(array_unique(array_filter($names, static fn (string $name): bool => $name !== '')));
+        if ($names === []) {
+            return;
+        }
+        $marks = implode(',', array_fill(0, count($names), '?'));
+        try {
+            $stmt = $this->pdo->prepare(
+                "SELECT lcompany, lsessionid, COALESCE(lencoded_by, 0), COALESCE(ldatetime, '')
+                   FROM tblpatient
+                  WHERE lmain_id = ? AND COALESCE(ldeleted, 0) = 0 AND (lcompany IN ($marks) OR lsessionid IN ($marks))"
+            );
+            $stmt->execute(array_merge([$mainId], $names, $names));
+            foreach ($stmt->fetchAll(PDO::FETCH_NUM) as [$company, $session, $by, $at]) {
+                $row = ['id' => trim((string) $session), 'by' => (int) $by, 'at' => (string) $at];
+                $this->customers[trim((string) $session)][] = $row;
+                $this->customers[trim((string) $company)][] = $row;
+            }
+        } catch (Throwable) {
+            // A missing table only means fewer exact links.
+        }
+    }
+
+    /**
+     * The customer an older Customer Database row names. A name several
+     * customers share resolves only for the one this staff member created at
+     * that minute; otherwise the entry stays unlinked rather than guessing.
+     */
+    private function customerByName(int $userId, string $ref, string $action, string $at): string
+    {
+        $matches = $this->customers[$ref] ?? [];
+        $ids = array_values(array_unique(array_column($matches, 'id')));
+        if (count($ids) === 1) {
+            return $ids[0];
+        }
+        if ($ids === [] || !str_starts_with($action, 'create') || strlen($at) < 16) {
+            return '';
+        }
+        $from = self::shift($at, -60);
+        $to = self::shift($at, 60);
+        $mine = array_filter($matches, static fn (array $row): bool => $row['by'] === $userId);
+        $atMinute = array_values(array_unique(array_column(array_filter(
+            $mine,
+            static fn (array $row): bool => $row['at'] >= $from && $row['at'] <= $to
+        ), 'id')));
+        if (count($atMinute) === 1) {
+            return $atMinute[0];
+        }
+        // Saved times can differ from the log; the only one this staff member created still identifies it.
+        $created = array_values(array_unique(array_column($mine, 'id')));
+
+        return $atMinute === [] && count($created) === 1 ? $created[0] : '';
     }
 
     private function lookup(string $kind, string $id): string
