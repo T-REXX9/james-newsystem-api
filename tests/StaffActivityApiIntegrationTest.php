@@ -45,6 +45,7 @@ $cleanup = static function () use ($pdo, $mainId, $noModuleId, $withModuleId, $t
     $pdo->exec("DELETE FROM tblstaff_request_log WHERE user_id IN ($in)");
     $pdo->exec("DELETE FROM tblaudit_trail WHERE lmain_id = $mainId");
     $pdo->exec("DELETE FROM tblcall_logs_v2 WHERE lagent_id IN ($in)");
+    $pdo->exec("DELETE FROM tblinquiry WHERE lrefno = 'SA193-INQ-REFNO'");
     $pdo->exec("DELETE FROM tblpatient WHERE lsessionid LIKE 'SA193-%' OR lsessionid = '1930000000000000001'");
 };
 
@@ -143,9 +144,13 @@ try {
     $audit->execute([$mainId, $targetId, 'Daily Call Monitoring Dashboard', 'Add Customers Sales Report Messages', '2026-02-02 09:00:00', '1930000000000000001', 'ID: 1930000000000000001']);
     $audit->execute([$mainId, $targetId, 'Sales Order', 'Update', '2026-02-02 09:05:00', '1930000000000000999', 'ID: 1930000000000000999']);
     $audit->execute([$mainId, $targetId, 'Invoice', 'Create', '2026-02-02 09:10:00', 'TT-1', '']);
+    $pdo->prepare('INSERT INTO tblinquiry (lmain_id, lrefno, linqno) VALUES (?, ?, ?)')->execute([$mainId, 'SA193-INQ-REFNO', 'SA193-INQ-1']);
+    $audit->execute([$mainId, $targetId, 'Sales Inquiry', 'Create', '2026-02-02 09:20:00', 'SA193-INQ-1', '']);
     $feb2 = array_values(array_filter($call('days', $claims($mainId, '1'), ['user_id' => (string) $targetId, 'date_from' => '2026-02-02', 'date_to' => '2026-02-02'])['days'][0]['events'] ?? [], static fn (array $e): bool => $e['kind'] === 'action'));
     $check('customer_action_named', ($feb2[0]['ref_label'] ?? null) === 'Numeric Motors' && ($feb2[0]['ref_type'] ?? null) === 'customer');
     $check('non_customer_numeric_action_unnamed', !isset($feb2[1]['ref_label']) && !isset($feb2[1]['ref_type']));
+    $inq = array_values(array_filter($feb2, static fn (array $e): bool => $e['page'] === 'Sales Inquiry'));
+    $check('sales_inquiry_number_gets_record_id', ($inq[0]['record_id'] ?? null) === 'SA193-INQ-REFNO');
     $check('document_action_unnamed', !isset($feb2[2]['ref_type']) && $feb2[2]['refno'] === 'TT-1');
 
     // company scoping: another company's agent is not visible, even with its call rows

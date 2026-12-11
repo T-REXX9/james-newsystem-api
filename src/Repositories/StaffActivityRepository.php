@@ -150,7 +150,7 @@ final class StaffActivityRepository
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($this->bind($mainId, $userId, $from . ' 00:00:00', $to . ' 23:59:59'));
 
-        return $this->labelCustomerViews($mainId, $stmt->fetchAll(PDO::FETCH_ASSOC));
+        return $this->resolveDocumentIds($mainId, $this->labelCustomerViews($mainId, $stmt->fetchAll(PDO::FETCH_ASSOC)));
     }
 
     /**
@@ -192,6 +192,52 @@ final class StaffActivityRepository
             foreach ($name === '' ? [] : ($refs[strtolower((string) $row['lsessionid'])] ?? []) as $i) {
                 $events[$i]['ref_label'] = $name;
                 $events[$i]['ref_type'] = 'customer';
+            }
+        }
+
+        return $events;
+    }
+
+    /**
+     * Pages that open a record by its internal ID, while saved actions often
+     * keep only the document number: page label => [table, number column].
+     */
+    private const DOCUMENT_ID_LOOKUPS = [
+        'sales inquiry' => ['tblinquiry', 'linqno'],
+        'sales order' => ['tbltransaction', 'lsaleno'],
+    ];
+
+    /**
+     * Adds `record_id` (the record's lrefno) to saved actions on those pages
+     * whose refno is a document number, with one lookup per page.
+     *
+     * @param list<array<string, string>> $events
+     * @return list<array<string, string>>
+     */
+    private function resolveDocumentIds(int $mainId, array $events): array
+    {
+        $wanted = [];
+        foreach ($events as $i => $event) {
+            $page = strtolower(trim((string) ($event['page'] ?? '')));
+            $ref = trim((string) ($event['refno'] ?? ''));
+            if (($event['kind'] ?? '') === 'action' && isset(self::DOCUMENT_ID_LOOKUPS[$page])
+                && $ref !== '' && preg_match('/^\d{10,}$/', $ref) !== 1) {
+                $wanted[$page][strtolower($ref)][] = $i;
+            }
+        }
+        foreach ($wanted as $page => $refs) {
+            [$table, $column] = self::DOCUMENT_ID_LOOKUPS[$page];
+            $numbers = array_keys($refs);
+            $placeholders = implode(',', array_fill(0, count($numbers), '?'));
+            $stmt = $this->db->pdo()->prepare(
+                "SELECT $column AS number, lrefno FROM $table WHERE lmain_id = ? AND $column IN ($placeholders)"
+            );
+            $stmt->execute(array_merge([$mainId], array_map('strval', $numbers)));
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $id = trim((string) $row['lrefno']);
+                foreach ($id === '' ? [] : ($refs[strtolower((string) $row['number'])] ?? []) as $i) {
+                    $events[$i]['record_id'] = $id;
+                }
             }
         }
 
