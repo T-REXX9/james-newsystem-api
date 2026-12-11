@@ -69,8 +69,8 @@ final class StaffActivityBuilder
         $counts = ['page' => 0, 'view' => 0, 'action' => 0, 'call' => 0, 'print' => 0];
         $callSeconds = 0;
         $missedCalls = 0;
-        $slotStarts = [];
-        $activeByHour = array_fill(0, 24, 0);
+        // 5-minute blocks with any activity: keyboard/mouse slots or any recorded event.
+        $activeBlocks = [];
         $points = [];
         $timeline = [];
 
@@ -78,10 +78,7 @@ final class StaffActivityBuilder
             $at = (string) $event['at'];
             $kind = (string) ($event['kind'] ?? '');
             if ($kind === 'slot') {
-                if (!isset($slotStarts[$at])) {
-                    $activeByHour[(int) substr($at, 11, 2)] += self::SLOT_MINUTES;
-                }
-                $slotStarts[$at] = true;
+                $activeBlocks[intdiv(strtotime($at), self::SLOT_MINUTES * 60)] = true;
                 $points[] = strtotime($at);
                 $end = strtotime($at) + self::SLOT_MINUTES * 60;
                 if (date('Y-m-d', $end) === $date) {
@@ -91,6 +88,7 @@ final class StaffActivityBuilder
             }
 
             $points[] = strtotime($at);
+            $activeBlocks[intdiv(strtotime($at), self::SLOT_MINUTES * 60)] = true;
             if ($kind === 'view' && trim((string) ($event['refno'] ?? '')) === '' && trim((string) ($event['detail'] ?? '')) === '') {
                 // Background page load (no record, no search): proves activity but is not shown or counted.
                 continue;
@@ -114,6 +112,10 @@ final class StaffActivityBuilder
         }
 
         sort($points);
+        $activeByHour = array_fill(0, 24, 0);
+        foreach (array_keys($activeBlocks) as $block) {
+            $activeByHour[(int) date('G', $block * self::SLOT_MINUTES * 60)] += self::SLOT_MINUTES;
+        }
         $gaps = [];
         $idleEvents = [];
         for ($i = 1, $n = count($points); $i < $n; $i++) {
@@ -144,8 +146,8 @@ final class StaffActivityBuilder
             'summary' => [
                 'first_at' => $points === [] ? null : date(self::FORMAT, $points[0]),
                 'last_at' => $points === [] ? null : date(self::FORMAT, $points[count($points) - 1]),
-                'active_minutes' => count($slotStarts) * self::SLOT_MINUTES,
-                // Minutes of keyboard/mouse activity in each hour 0-23 (from active slots).
+                'active_minutes' => count($activeBlocks) * self::SLOT_MINUTES,
+                // Active minutes in each hour 0-23 (5-minute blocks with any activity).
                 'active_by_hour' => $activeByHour,
                 'page_count' => $counts['page'],
                 'view_count' => $counts['view'],

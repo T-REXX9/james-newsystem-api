@@ -21,8 +21,17 @@ $tests = [
             ev('2026-12-10 14:30:00', 'action', 'Invoice', 'Create', 'R1'),
         ])[0]['summary'];
         return count($s['active_by_hour']) === 24 && $s['active_by_hour'][8] === 5
-            && $s['active_by_hour'][9] === 10 && $s['active_by_hour'][14] === 0
+            && $s['active_by_hour'][9] === 10 && $s['active_by_hour'][14] === 5
             && array_sum($s['active_by_hour']) === $s['active_minutes'];
+    },
+    'actions_without_slots_count_as_active' => static function (): bool {
+        $s = StaffActivityBuilder::build([
+            ev('2026-12-10 09:01:00', 'action', 'Invoice', 'Create', 'R1'),
+            ev('2026-12-10 09:03:00', 'action', 'Invoice', 'Update', 'R1'),
+            ev('2026-12-10 09:07:00', 'call', '', 'outbound', '0917', '60'),
+            ev('2026-12-10 13:20:00', 'view', 'Customers', '', 'C-1'),
+        ])[0]['summary'];
+        return $s['active_minutes'] === 15 && $s['active_by_hour'][9] === 10 && $s['active_by_hour'][13] === 5;
     },
     'empty_input_returns_no_days' => static fn (): bool => StaffActivityBuilder::build([]) === [],
     'gap_of_50_min_is_idle' => static function (): bool {
@@ -39,7 +48,7 @@ $tests = [
         }
         $events[] = ev('2026-12-10 09:50:00', 'action', 'Invoice', 'Create', 'R1');
         $s = StaffActivityBuilder::build($events)[0]['summary'];
-        return $s['idle_gaps'] === [] && $s['active_minutes'] === 45;
+        return $s['idle_gaps'] === [] && $s['active_minutes'] === 55;
     },
     'gap_of_44_min_not_idle' => static function (): bool {
         $days = StaffActivityBuilder::build([
