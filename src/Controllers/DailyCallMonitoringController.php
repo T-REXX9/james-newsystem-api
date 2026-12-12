@@ -385,6 +385,15 @@ final class DailyCallMonitoringController
         if (!in_array($issueType, ['product_quality', 'service_quality', 'delivery', 'lbc_rto', 'other'], true)) {
             throw new HttpException(422, 'issue_type is invalid');
         }
+        // Case 189: every incident report is filed against an order ref # of the customer.
+        $order = is_array($body['order'] ?? null) ? $body['order'] : [];
+        if (trim((string) ($order['type'] ?? '')) === '' || trim((string) ($order['refno'] ?? '')) === '') {
+            throw new HttpException(422, 'Select the order ref # (DR / Invoice) for this incident report.');
+        }
+        $items = is_array($body['items'] ?? null) ? array_values($body['items']) : [];
+        if (in_array($issueType, ['product_quality', 'delivery'], true) && $items === []) {
+            throw new HttpException(422, 'Select at least one affected part from the order.');
+        }
 
         try {
             return $this->repo->createIncidentReport($mainId, $authenticatedUserId, [
@@ -399,12 +408,90 @@ final class DailyCallMonitoringController
                 'reported_by' => trim((string) $body['reported_by']),
                 'done_by' => trim((string) $body['done_by']),
                 'attachments' => $body['attachments'] ?? [],
-                'related_transactions' => $body['related_transactions'] ?? [],
+                'related_transactions' => [],
+                'order' => $order,
+                'items' => $items,
                 'notes' => isset($body['notes']) ? trim((string) $body['notes']) : null,
             ]);
         } catch (InvalidArgumentException $error) {
             throw new HttpException(422, $error->getMessage());
         }
+    }
+
+    /** Case 189: the customer's DRs / Invoices an incident report can be filed against. */
+    public function incidentReportOrders(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $contactId] = $this->incidentCustomerScope($params, $query, $body);
+
+        return [
+            'orders' => $this->repo->incidentReportOrders($mainId, $contactId, trim((string) ($query['search'] ?? ''))),
+        ];
+    }
+
+    /** Case 189: item lines of one of the customer's orders. */
+    public function incidentReportOrderLines(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $contactId] = $this->incidentCustomerScope($params, $query, $body);
+        $orderType = strtolower(trim((string) ($params['orderType'] ?? '')));
+        $orderRefno = trim((string) ($params['orderRefno'] ?? ''));
+        if (!in_array($orderType, ['invoice', 'order_slip'], true) || $orderRefno === '') {
+            throw new HttpException(422, 'orderType must be invoice or order_slip and orderRefno is required');
+        }
+
+        try {
+            return $this->repo->incidentReportOrderLines($mainId, $contactId, $orderType, $orderRefno);
+        } catch (\RuntimeException $error) {
+            throw new HttpException(404, $error->getMessage());
+        }
+    }
+
+    /** Case 189: set the order ref # and parts of a pending incident report. */
+    public function setIncidentReportOrder(array $params = [], array $query = [], array $body = []): array
+    {
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $userId = (int) ($claims['sub'] ?? 0);
+        $mainId = (int) ($body['main_id'] ?? 0);
+        if ($userId <= 0 || $mainId <= 0) {
+            throw new HttpException(422, 'main_id and an authenticated account are required');
+        }
+        if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+        $reportId = trim((string) ($params['reportId'] ?? ''));
+        $order = is_array($body['order'] ?? null) ? $body['order'] : [];
+        $orderType = strtolower(trim((string) ($order['type'] ?? '')));
+        $orderRefno = trim((string) ($order['refno'] ?? ''));
+        if ($reportId === '' || $orderType === '' || $orderRefno === '') {
+            throw new HttpException(422, 'Select the order ref # (DR / Invoice) for this incident report.');
+        }
+        $items = is_array($body['items'] ?? null) ? array_values($body['items']) : [];
+
+        try {
+            return $this->repo->setIncidentReportOrder($mainId, $userId, $reportId, $orderType, $orderRefno, $items);
+        } catch (InvalidArgumentException $error) {
+            throw new HttpException(422, $error->getMessage());
+        } catch (\RuntimeException $error) {
+            throw new HttpException(409, $error->getMessage());
+        }
+    }
+
+    /**
+     * @return array{0:int, 1:string}
+     */
+    private function incidentCustomerScope(array $params, array $query, array $body): array
+    {
+        $mainId = $this->authenticatedMainId($body, $query);
+        if ($mainId <= 0) {
+            throw new HttpException(422, 'main_id is required');
+        }
+        $contactId = trim((string) ($params['contactId'] ?? ''));
+        if ($contactId === '') {
+            throw new HttpException(422, 'contactId is required');
+        }
+        $contactId = $this->resolveContactId($mainId, $contactId);
+        $this->repo->assertCustomerViewAccess($mainId, $contactId, $this->authenticatedViewerUserId($body));
+
+        return [$mainId, $contactId];
     }
 
     /**
@@ -464,6 +551,12 @@ final class DailyCallMonitoringController
         }
         if (strlen($note) > 2000) {
             throw new HttpException(422, 'Decision note cannot exceed 2000 characters');
+        }
+        // Case 189: the reason is printed on the incident report for the customer.
+        if ($note === '') {
+            throw new HttpException(422, $decision === 'approved'
+                ? 'Enter the reason for approving this sales return.'
+                : 'Enter the reason for disapproving this sales return.');
         }
 
         try {

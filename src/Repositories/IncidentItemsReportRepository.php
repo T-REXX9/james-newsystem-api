@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\IncidentReportOrderStore;
 use PDO;
 
 final class IncidentItemsReportRepository
@@ -316,6 +317,8 @@ SQL);
             $row['authorized_by_name'],
             $row['authorized_at']
         );
+        // Case 189: an incident report can hold several parts of one order ref #.
+        $row['items'] = (new IncidentReportOrderStore($this->db))->itemsForReports($mainId, [$reportId])[$reportId] ?? [];
 
         return $row;
     }

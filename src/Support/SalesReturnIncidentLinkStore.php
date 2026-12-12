@@ -189,7 +189,7 @@ SQL);
         return $rows;
     }
 
-    /** @return array{incident_report_id:string, ir_number:string}|null */
+    /** @return array{incident_report_id:string, ir_number:string, approval_status:string, disposition:string, decision_note:string}|null */
     public function findForRefno(int $mainId, string $refno): ?array
     {
         if ($mainId <= 0 || trim($refno) === '') {
@@ -198,10 +198,14 @@ SQL);
         try {
             $this->ensureTable();
             $stmt = $this->db->pdo()->prepare(<<<'SQL'
-SELECT link.incident_report_id, COALESCE(ir.ir_number, '') AS ir_number
+SELECT link.incident_report_id, COALESCE(ir.ir_number, '') AS ir_number,
+       COALESCE(ir.approval_status, '') AS approval_status, COALESCE(ira.disposition, '') AS disposition,
+       COALESCE(ir.decision_note, '') AS decision_note
 FROM sales_return_incident_links link
 LEFT JOIN incident_reports ir
   ON ir.main_id = link.main_id AND ir.id = link.incident_report_id
+LEFT JOIN incident_return_actions ira
+  ON ira.main_id = link.main_id AND ira.incident_report_id = link.incident_report_id
 WHERE link.main_id = :main_id AND link.credit_memo_refno = :refno
 LIMIT 1
 SQL);
@@ -214,6 +218,9 @@ SQL);
         return $row === false ? null : [
             'incident_report_id' => (string) $row['incident_report_id'],
             'ir_number' => (string) $row['ir_number'],
+            'approval_status' => (string) $row['approval_status'],
+            'disposition' => (string) $row['disposition'],
+            'decision_note' => (string) $row['decision_note'],
         ];
     }
 
@@ -267,6 +274,11 @@ SQL);
             throw new RuntimeException('Select the incident report # for this sales return before posting. All issues must be reported in an incident report first.');
         }
         $this->assertUsable($pdo, $mainId, $refno, $customerId, $link['incident_report_id']);
+        // Case 189: the Master User approves the return on the incident report first.
+        if ($link['approval_status'] !== 'approved') {
+            $label = $link['ir_number'] !== '' ? 'Incident report ' . $link['ir_number'] : 'The incident report';
+            throw new RuntimeException($label . ' must be approved before this sales return can be posted.');
+        }
     }
 
     private function assertUsable(PDO $pdo, int $mainId, string $refno, string $customerId, string $incidentReportId): void

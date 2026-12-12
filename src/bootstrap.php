@@ -1136,6 +1136,8 @@ function app_router(): Router
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/metrics', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'customerMetrics']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/purchase-history', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'customerPurchaseHistory']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/sales-reports', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'customerSalesReports']));
+    $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/incident-orders', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'incidentReportOrders']));
+    $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/incident-orders/{orderType}/{orderRefno}/lines', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'incidentReportOrderLines']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/incident-reports', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'customerIncidentReports']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/call-logs', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'callLogs']));
     $router->get('/api/v1/daily-call-monitoring/customers/{contactId}/customer-logs', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'customerLogs']));
@@ -1160,6 +1162,7 @@ function app_router(): Router
     $router->post('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/messages', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'createCallReportReply']));
     $router->patch('/api/v1/daily-call-monitoring/call-report-threads/{threadId}/read', $requireBearerAuthWithClaims([$dailyCallMonitoringController, 'markCallReportThreadRead']));
     $router->post('/api/v1/daily-call-monitoring/incident-reports', $requireActionAuth([$dailyCallMonitoringController, 'createIncidentReport'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/order', $requireActionAuth([$dailyCallMonitoringController, 'setIncidentReportOrder'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/message', $requireActionAuth([$dailyCallMonitoringController, 'updateIncidentReportMessage'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->get('/api/v1/daily-call-monitoring/incident-report-unread-summary', $requireBearerAuthWithClaims([$incidentReportReadController, 'summary']));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/read-all', $requireBearerAuthWithClaims([$incidentReportReadController, 'markAllRead']));

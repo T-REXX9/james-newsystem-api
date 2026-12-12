@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
+use App\Support\IncidentReportOrderStore;
 use App\Support\SalesReturnIncidentLinkStore;
 use PDO;
 use RuntimeException;
@@ -484,10 +485,82 @@ SQL);
 
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Return Entry', 'Create Sales Return Entry', $refno);
+            $this->fillItemsFromIncidentReport($mainId, $userId, $refno, (string) ($payload['incident_report_id'] ?? ''));
             return $this->show($mainId, $refno) ?? ['lrefno' => $refno, 'lcredit_no' => $creditNo];
         } catch (\Throwable $e) {
             $pdo->rollBack();
             throw $e;
+        }
+    }
+
+    /**
+     * Case 189 (owner follow-up): the parts and quantities recorded on the
+     * incident report become the sales return's items when the incident report
+     * was filed against the same order ref #. Best effort: anything that does
+     * not fit (already returned, order changed) is left for the user to add.
+     */
+    private function fillItemsFromIncidentReport(int $mainId, int $userId, string $refno, string $incidentReportId): void
+    {
+        $incidentReportId = trim($incidentReportId);
+        if ($incidentReportId === '') {
+            return;
+        }
+        try {
+            $cmStmt = $this->db->pdo()->prepare(
+                'SELECT linvoice_refno FROM tblcredit_memo WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id LIMIT 1'
+            );
+            $cmStmt->bindValue('refno', $refno, PDO::PARAM_STR);
+            $cmStmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
+            $cmStmt->execute();
+            $orderRefno = trim((string) ($cmStmt->fetchColumn() ?: ''));
+            if ($orderRefno === '') {
+                return;
+            }
+
+            $items = (new IncidentReportOrderStore($this->db))->itemsForReports($mainId, [$incidentReportId])[$incidentReportId] ?? [];
+            $remainingByLine = [];
+            $linesByKey = [];
+            foreach ($this->sourceItems($mainId, $refno)['items'] as $line) {
+                $key = $line['linv_refno'] . '|' . $line['item_code'];
+                $remainingByLine[$key] = ($remainingByLine[$key] ?? 0) + max(0, (float) $line['remaining_qty']);
+                $linesByKey[$key] ??= $line;
+            }
+            $link = $this->incidentLinks()->findForRefno($mainId, $refno);
+            $remark = match ($link['disposition'] ?? '') {
+                'return_to_stock' => 'Return to stock',
+                'return_to_factory' => 'Return to factory',
+                default => '',
+            };
+            $remark = trim(($link['ir_number'] ?? '') . ($remark !== '' ? ' - ' . $remark : ''));
+
+            foreach ($items as $item) {
+                if ($item['order_refno'] !== $orderRefno || $item['linv_refno'] === '') {
+                    continue;
+                }
+                $key = $item['linv_refno'] . '|' . $item['item_code'];
+                $line = $linesByKey[$key] ?? null;
+                $qty = min((float) ($item['quantity'] ?? 0), $remainingByLine[$key] ?? 0);
+                if ($line === null || $qty <= 0) {
+                    continue;
+                }
+                $this->addItem($mainId, $refno, [
+                    'item_code' => $line['item_code'],
+                    'part_no' => $line['part_no'],
+                    'brand' => $line['brand'],
+                    'description' => $line['description'],
+                    'unit_price' => $line['unit_price'],
+                    'qty' => $qty,
+                    'linv_refno' => $line['linv_refno'],
+                    'unit' => $line['unit'],
+                    'original_qty' => $line['original_qty'],
+                    'discount' => $line['discount'],
+                    'remark' => $remark,
+                    'user_id' => $userId,
+                ]);
+                $remainingByLine[$key] -= $qty;
+            }
+        } catch (\Throwable $error) {
+            error_log('Sales return auto-fill from incident report failed: ' . $error->getMessage());
         }
     }
 
@@ -1365,6 +1438,9 @@ SQL;
         $link = $this->incidentLinks()->findForRefno($mainId, $refno);
         $row['incident_report_id'] = $link['incident_report_id'] ?? '';
         $row['incident_report_number'] = $link['ir_number'] ?? '';
+        $row['incident_approval_status'] = $link['approval_status'] ?? '';
+        $row['incident_disposition'] = $link['disposition'] ?? '';
+        $row['incident_decision_note'] = $link['decision_note'] ?? '';
         $row['remarks_editable'] = $this->isCreatedToday((string) ($row['created_at'] ?? ''));
 
         return $row;

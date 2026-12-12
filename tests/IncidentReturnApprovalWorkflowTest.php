@@ -69,14 +69,14 @@ $cleanup = static function () use ($pdo, $mainId, $prefix, $contactA, $contactB)
         ->execute(['contact_a' => $contactA, 'contact_b' => $contactB]);
 };
 
-$insertReport = static function (string $id, string $contactId, string $description) use ($pdo, $mainId): void {
+$insertReport = static function (string $id, string $contactId, string $description, bool $withOrder = true) use ($pdo, $mainId): void {
     $stmt = $pdo->prepare(
         'INSERT INTO incident_reports (
             id, main_id, contact_id, report_date, report_time, incident_date, incident_time, issue_type,
-            description, reported_by, done_by, approval_status
+            description, reported_by, done_by, approval_status, related_transactions
         ) VALUES (
             :id, :main_id, :contact_id, CURDATE(), CURTIME(), CURDATE(), CURTIME(), "product_quality",
-            :description, "Unit Test", "Unit Test", "pending"
+            :description, "Unit Test", "Unit Test", "pending", :related_transactions
         )'
     );
     $stmt->execute([
@@ -84,6 +84,9 @@ $insertReport = static function (string $id, string $contactId, string $descript
         'main_id' => $mainId,
         'contact_id' => $contactId,
         'description' => $description,
+        'related_transactions' => $withOrder
+            ? json_encode([['transaction_type' => 'invoice', 'transaction_id' => 'unit-test-invoice', 'transaction_number' => 'INV-TEST', 'transaction_date' => date('Y-m-d')]])
+            : null,
     ]);
 };
 
@@ -163,6 +166,17 @@ try {
     incident_approval_assert_eq('Not approved for return.', $rejected['decision_note'] ?? null, 'rejection note is retained');
     $actionCountStmt->execute(['main_id' => $mainId, 'id' => $rejectId]);
     incident_approval_assert_eq(0, (int) $actionCountStmt->fetchColumn(), 'rejected incident creates no return action');
+
+    // Case 189: an incident report without its order ref # cannot be approved.
+    $noOrderId = $prefix . 'no-order';
+    $insertReport($noOrderId, $contactA, 'Old incident without an order ref #.', false);
+    $insertItem($noOrderId, $contactA, 'product-no-order', 'ITEM-NO-ORDER', 'PART-NO-ORDER', null, null);
+    try {
+        $repo->reviewIncidentReport($mainId, 501, 'Master User', $noOrderId, 'approved', 'return_to_stock', 'ok');
+        incident_approval_assert(false, 'approval without an order ref # is blocked');
+    } catch (RuntimeException $error) {
+        incident_approval_assert(str_contains($error->getMessage(), 'order ref #'), 'approval without an order ref # is blocked');
+    }
 
     try {
         $repo->reviewIncidentReport($mainId, 501, 'Master User', $missingItemId, 'approved', 'return_to_stock', '');

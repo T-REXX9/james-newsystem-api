@@ -8,10 +8,12 @@ use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\DailyCallAccessPolicy;
 use App\Support\DailyCallClaimPolicy;
+use App\Support\IncidentReportOrderStore;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\Exceptions\HttpException;
 use App\Support\SqlDateTimeNormalizer;
 use DateTimeImmutable;
+use InvalidArgumentException;
 use PDO;
 
 final class DailyCallMonitoringRepository
@@ -2526,6 +2528,10 @@ SELECT
 FROM incident_reports ir
 LEFT JOIN incident_report_items iri
   ON iri.main_id = ir.main_id AND iri.incident_report_id = ir.id
+ AND iri.id = (
+    SELECT MIN(first_item.id) FROM incident_report_items first_item
+    WHERE first_item.main_id = ir.main_id AND first_item.incident_report_id = ir.id
+ )
 LEFT JOIN incident_return_actions ira
   ON ira.main_id = ir.main_id AND ira.incident_report_id = ir.id
 WHERE ir.main_id = :main_id
@@ -2538,7 +2544,9 @@ SQL);
             'contact_id' => $contactId,
         ]);
         $incidentRows = $incidentStmt->fetchAll(PDO::FETCH_ASSOC);
+        $itemsByReport = $this->incidentOrders()->itemsForReports($mainId, array_column($incidentRows, 'id'));
         foreach ($incidentRows as &$incidentRow) {
+            $incidentRow['items'] = $itemsByReport[(string) $incidentRow['id']] ?? [];
             $incidentRow['attachments'] = $this->decodeJsonArray($incidentRow['attachments'] ?? null);
             $incidentRow['related_transactions'] = $this->decodeJsonArray($incidentRow['related_transactions'] ?? null);
             $incidentRow['customer_incident_count'] = (int) ($incidentRow['customer_incident_count'] ?? 0);
@@ -2627,6 +2635,18 @@ SQL;
         $incidentDate = $this->normalizeDate($data['incident_date'] ?? null, 'incident_date');
         $incidentTime = $this->normalizeTime($data['incident_time'] ?? null, 'incident_time');
         $attachments = json_encode(array_values((array) ($data['attachments'] ?? [])), JSON_UNESCAPED_SLASHES);
+        // Case 189: the order ref # and its parts are checked before an IR number is taken.
+        $orderSelection = null;
+        if (is_array($data['order'] ?? null)) {
+            $orderSelection = $this->incidentOrders()->validate(
+                $mainId,
+                (string) $data['contact_id'],
+                strtolower(trim((string) ($data['order']['type'] ?? ''))),
+                trim((string) ($data['order']['refno'] ?? '')),
+                is_array($data['items'] ?? null) ? $data['items'] : []
+            );
+            $data['related_transactions'] = [IncidentReportOrderStore::relatedTransaction($orderSelection['order'])];
+        }
         $relatedTransactions = json_encode(array_values((array) ($data['related_transactions'] ?? [])), JSON_UNESCAPED_SLASHES);
         if ($attachments === false || $relatedTransactions === false) {
             throw new InvalidArgumentException('Incident attachments or related transactions are invalid');
@@ -2712,6 +2732,19 @@ SQL);
             }
         }
 
+        if ($orderSelection !== null) {
+            $this->incidentOrders()->replaceItems(
+                $pdo,
+                $mainId,
+                $reportId,
+                (string) $data['contact_id'],
+                $orderSelection['order'],
+                $orderSelection['items'],
+                (string) $data['description'],
+                $createdByUserId
+            );
+        }
+
         $created = $this->getIncidentReportById($mainId, $reportId);
         if ($created === null) {
             throw new \RuntimeException('Failed to load created incident report');
@@ -2759,6 +2792,109 @@ SQL);
             throw new \RuntimeException('Failed to load updated incident report');
         }
         return $updated;
+    }
+
+    /**
+     * Case 189 (owner follow-up): set or correct the order ref # and parts of a
+     * pending incident report, e.g. older reports filed without an order ref #.
+     *
+     * @param array<int, mixed> $items
+     */
+    public function setIncidentReportOrder(
+        int $mainId,
+        int $userId,
+        string $reportId,
+        string $orderType,
+        string $orderRefno,
+        array $items
+    ): array {
+        $pdo = $this->db->pdo();
+        $stmt = $pdo->prepare(
+            'SELECT contact_id, approval_status, description FROM incident_reports WHERE main_id = :main_id AND id = :id LIMIT 1'
+        );
+        $stmt->execute(['main_id' => $mainId, 'id' => $reportId]);
+        $report = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($report === false) {
+            throw new \RuntimeException('Incident report not found');
+        }
+        if (strtolower((string) ($report['approval_status'] ?? 'pending')) !== 'pending') {
+            throw new \RuntimeException('This incident report has already been reviewed, so its order ref # and parts can no longer be changed');
+        }
+        if ($this->incidentReportLinkedCreditMemo($pdo, $mainId, $reportId)) {
+            throw new \RuntimeException('This incident report is already used by a sales return. Delete that sales return first to change the order ref #.');
+        }
+
+        $contactId = (string) $report['contact_id'];
+        $selection = $this->incidentOrders()->validate($mainId, $contactId, $orderType, $orderRefno, $items);
+        if ($selection['items'] === []) {
+            throw new InvalidArgumentException('Select at least one part from the order.');
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'UPDATE incident_reports SET related_transactions = :related_transactions, updated_at = CURRENT_TIMESTAMP(3)
+                 WHERE main_id = :main_id AND id = :id'
+            )->execute([
+                'related_transactions' => json_encode([IncidentReportOrderStore::relatedTransaction($selection['order'])], JSON_UNESCAPED_SLASHES),
+                'main_id' => $mainId,
+                'id' => $reportId,
+            ]);
+            $this->incidentOrders()->replaceItems(
+                $pdo,
+                $mainId,
+                $reportId,
+                $contactId,
+                $selection['order'],
+                $selection['items'],
+                (string) ($report['description'] ?? ''),
+                $userId
+            );
+            $pdo->commit();
+        } catch (\Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $error;
+        }
+
+        return $this->getIncidentReportById($mainId, $reportId) ?? [];
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function incidentReportOrders(int $mainId, string $contactId, string $search): array
+    {
+        return $this->incidentOrders()->customerOrders($mainId, $contactId, $search, 50);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function incidentReportOrderLines(int $mainId, string $contactId, string $orderType, string $orderRefno): array
+    {
+        $order = $this->incidentOrders()->findOrder($mainId, $contactId, $orderType, $orderRefno);
+        if ($order === null) {
+            throw new \RuntimeException('Order not found for this customer');
+        }
+
+        return ['order' => $order, 'lines' => $this->incidentOrders()->orderLines($order['type'], $order['refno'])];
+    }
+
+    private function incidentOrders(): IncidentReportOrderStore
+    {
+        return new IncidentReportOrderStore($this->db);
+    }
+
+    private function incidentReportLinkedCreditMemo(PDO $pdo, int $mainId, string $reportId): bool
+    {
+        try {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM sales_return_incident_links WHERE main_id = :main_id AND incident_report_id = :id LIMIT 1'
+            );
+            $stmt->execute(['main_id' => $mainId, 'id' => $reportId]);
+            return $stmt->fetchColumn() !== false;
+        } catch (\Throwable $error) {
+            // The link table is created on first sales return use; no table means no link.
+            return false;
+        }
     }
 
     public function backfillMissingIncidentReportNumbers(): int
@@ -2826,26 +2962,35 @@ SQL);
             }
 
             if ($decision === 'approved') {
+                // Case 189: a sales return is processed against the order ref #.
+                if ($this->decodeJsonArray($report['related_transactions'] ?? null) === []) {
+                    throw new \RuntimeException('Set the order ref # and parts of this incident report before approving the sales return');
+                }
                 $itemStmt = $pdo->prepare(
                     'SELECT * FROM incident_report_items
                      WHERE main_id = :main_id AND incident_report_id = :incident_report_id
-                     ORDER BY id ASC LIMIT 1'
+                     ORDER BY id ASC'
                 );
                 $itemStmt->execute(['main_id' => $mainId, 'incident_report_id' => $reportId]);
-                $item = $itemStmt->fetch(PDO::FETCH_ASSOC);
-                if ($item === false) {
+                $items = $itemStmt->fetchAll(PDO::FETCH_ASSOC);
+                if ($items === []) {
                     throw new \RuntimeException('Add an affected item before approving a sales return');
                 }
-                if (
-                    $disposition === 'return_to_factory'
-                    && trim((string) ($item['supplier_id'] ?? '')) === ''
-                    && trim((string) ($item['supplier_name'] ?? '')) === ''
-                ) {
-                    // Case 190/192: items picked from purchase history carry no supplier,
-                    // so fill it from the product's supplier list. If none is on file the
-                    // return still goes ahead with the supplier left unassigned.
-                    $supplier = $this->resolveIncidentItemSupplier($pdo, $item);
-                    if ($supplier !== null) {
+                if ($disposition === 'return_to_factory') {
+                    foreach ($items as $index => $candidate) {
+                        if (
+                            trim((string) ($candidate['supplier_id'] ?? '')) !== ''
+                            || trim((string) ($candidate['supplier_name'] ?? '')) !== ''
+                        ) {
+                            continue;
+                        }
+                        // Case 190/192: items picked from purchase history carry no supplier,
+                        // so fill it from the product's supplier list. If none is on file the
+                        // return still goes ahead with the supplier left unassigned.
+                        $supplier = $this->resolveIncidentItemSupplier($pdo, $candidate);
+                        if ($supplier === null) {
+                            continue;
+                        }
                         $pdo->prepare(
                             'UPDATE incident_report_items SET supplier_id = :supplier_id, supplier_name = :supplier_name
                              WHERE main_id = :main_id AND id = :id'
@@ -2853,12 +2998,13 @@ SQL);
                             'supplier_id' => $supplier['supplier_id'],
                             'supplier_name' => $supplier['supplier_name'],
                             'main_id' => $mainId,
-                            'id' => $item['id'],
+                            'id' => $candidate['id'],
                         ]);
-                        $item['supplier_id'] = $supplier['supplier_id'];
-                        $item['supplier_name'] = $supplier['supplier_name'];
+                        $items[$index]['supplier_id'] = $supplier['supplier_id'];
+                        $items[$index]['supplier_name'] = $supplier['supplier_name'];
                     }
                 }
+                $item = $items[0];
 
                 $returnActionId = 'IRA-' . bin2hex(random_bytes(12));
                 $actionStmt = $pdo->prepare(<<<'SQL'
@@ -4111,6 +4257,10 @@ SELECT
 FROM incident_reports ir
 LEFT JOIN incident_report_items iri
   ON iri.main_id = ir.main_id AND iri.incident_report_id = ir.id
+ AND iri.id = (
+    SELECT MIN(first_item.id) FROM incident_report_items first_item
+    WHERE first_item.main_id = ir.main_id AND first_item.incident_report_id = ir.id
+ )
 LEFT JOIN incident_return_actions ira
   ON ira.main_id = ir.main_id AND ira.incident_report_id = ir.id
 WHERE ir.main_id = :main_id AND ir.id = :id
@@ -4128,6 +4278,7 @@ SQL);
         $row['customer_incident_count'] = (int) ($row['customer_incident_count'] ?? 0);
         $row['item_incident_count'] = (int) ($row['item_incident_count'] ?? 0);
         $row['message_editable'] = (int) ($row['message_editable'] ?? 0) === 1;
+        $row['items'] = $this->incidentOrders()->itemsForReports($mainId, [$reportId])[$reportId] ?? [];
         $row['return_action'] = !empty($row['return_action_id']) ? [
             'id' => (string) $row['return_action_id'],
             'disposition' => (string) ($row['return_disposition'] ?? ''),
