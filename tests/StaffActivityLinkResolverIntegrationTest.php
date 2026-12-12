@@ -32,6 +32,7 @@ $cleanup = static function () use ($pdo, $mainId): void {
     $pdo->prepare('DELETE FROM daily_call_qa_subjects WHERE main_id = ?')->execute([$mainId]);
     $pdo->prepare('DELETE FROM tbldelivery_receipt WHERE lmain_id = ?')->execute([$mainId]);
     $pdo->prepare('DELETE FROM tblterms WHERE lmainid = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM tblcollection WHERE lmain_id = ?')->execute([$mainId]);
 };
 $link = static function (array $event) use ($resolver, $mainId, $userId): ?array {
     return $resolver->resolve($mainId, $userId, [$event])[0]['link'] ?? null;
@@ -116,6 +117,17 @@ try {
         'refno' => 'R2', 'detail' => 'Payment line 40709']);
     $check('older payment edit opens that payment line',
         $got === ['tab' => 'accounting-transactions-daily-collection-entry', 'payload' => ['collectionRefNo' => 'R2', 'focusId' => '40709']], $got);
+
+    $pdo->prepare(
+        "INSERT INTO tblcollection (lmain_id, luserid, ldatetime, lstatus, lrefno, lcolection_no, lamt, lcustomer, lcustomer_fname,
+                                    lcustomer_lname, ltype, lbank, lchk_no, lnotes, created_at)
+         VALUES (?, ?, '2026-12-11', 'Posted', 'SALINK-DCR-REF', 'DCR-SALINK', 0, '', '', '', '', '', '', '', NOW())"
+    )->execute([$mainId, $userId]);
+    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Collection Entry', 'action' => 'Delete Collection Payment',
+        'refno' => 'DCR-SALINK', 'detail' => 'Payment line 999999991 (ACME, 1,250.00)',
+        'target_route' => '/api/v1/collection-items/{itemId}', 'target_refs' => json_encode(['itemId' => '999999991'])]);
+    $check('deleted payment line opens its report',
+        $got === ['tab' => 'accounting-transactions-daily-collection-entry', 'payload' => ['collectionRefNo' => 'SALINK-DCR-REF']], $got);
 
     $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
         'action' => 'Update Customers Incident Reports Read', 'refno' => $contact]);

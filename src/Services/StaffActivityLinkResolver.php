@@ -197,7 +197,12 @@ final class StaffActivityLinkResolver
         }
         if (str_starts_with($route, 'collection-items/{itemId}')) {
             $itemId = $refs['itemId'] ?? '';
-            return self::collection($this->lookup('payment_collection', $itemId), $itemId);
+            $collectionRefNo = $this->lookup('payment_collection', $itemId);
+            if ($collectionRefNo === '') {
+                // The payment line was deleted: open its report (the entry keeps the DCR number).
+                return self::collection($this->lookup('collection_by_no', trim((string) ($event['refno'] ?? ''))), '');
+            }
+            return self::collection($collectionRefNo, $itemId);
         }
 
         // Customer Database.
@@ -634,7 +639,7 @@ final class StaffActivityLinkResolver
             if (isset($refs['itemId']) && str_starts_with($route, 'collection-items/')) {
                 $want['payment_collection'][] = $refs['itemId'];
             }
-            if ($route === '' && $page === 'daily collection entry' && $refno !== '') {
+            if (($route === '' || str_starts_with($route, 'collection-items/')) && $page === 'daily collection entry' && $refno !== '') {
                 $want['collection_by_no'][] = $refno;
             }
             if ($route === '' && $page === 'product database' && $refno !== '') {
