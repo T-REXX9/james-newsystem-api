@@ -525,6 +525,7 @@ final class RolePermissionRepository
                 'warehouse-reports-item-suggested-for-stock-report',
                 'warehouse-reports-fast-slow-inventory-report',
                 'warehouse-reports-incident-items-report',
+                'warehouse-reports-incident-reports',
             ],
             'staff' => [
                 'home',

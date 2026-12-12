@@ -71,6 +71,33 @@ final class IncidentItemsReportController
         return $this->repo->listItemIncidents($mainId, $filters);
     }
 
+    /** Case 189: every customer's Incident Reports for the Warehouse monitoring page. */
+    public function listIncidentReports(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = $this->resolveMainId($query, $body);
+        $status = strtolower(trim((string) ($query['status'] ?? 'all')));
+        if (!in_array($status, ['all', 'pending', 'approved', 'rejected'], true)) {
+            throw new HttpException(422, 'status must be one of: all, pending, approved, rejected');
+        }
+
+        $filters = [
+            'status' => $status,
+            'search' => trim((string) ($query['search'] ?? '')),
+            'date_from' => trim((string) ($query['date_from'] ?? '')),
+            'date_to' => trim((string) ($query['date_to'] ?? '')),
+        ];
+        foreach (['date_from', 'date_to'] as $key) {
+            if ($filters[$key] !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $filters[$key]) !== 1) {
+                throw new HttpException(422, $key . ' must be YYYY-MM-DD');
+            }
+        }
+
+        $page = max(1, (int) ($query['page'] ?? 1));
+        $perPage = max(1, min(200, (int) ($query['per_page'] ?? 50)));
+
+        return $this->repo->listIncidentReports($mainId, $filters, $page, $perPage);
+    }
+
     public function showIncident(array $params = [], array $query = [], array $body = []): array
     {
         $mainId = $this->resolveMainId($query, $body);

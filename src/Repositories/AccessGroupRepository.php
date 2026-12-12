@@ -430,6 +430,7 @@ final class AccessGroupRepository
             'warehouse-reports-item-suggested-for-stock-report',
             'warehouse-reports-fast-slow-inventory-report',
             'warehouse-reports-incident-items-report',
+            'warehouse-reports-incident-reports',
         ]);
 
         $this->findOrCreateAccessGroup($mainId, self::COMPANY_OWNER_NAME, 'Reserved owner-level account with full system access.', ['*']);

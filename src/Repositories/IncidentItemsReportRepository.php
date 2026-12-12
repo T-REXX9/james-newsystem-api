@@ -321,6 +321,254 @@ SQL);
     }
 
     /**
+     * Case 189: every customer's Incident Reports for the Warehouse monitoring page,
+     * filterable by approval status. Customer names are read separately from the
+     * legacy latin1 tblpatient so no collation mix happens in one query (prod MySQL 8.0).
+     *
+     * @param array<string, string> $filters
+     * @return array<string, mixed>
+     */
+    public function listIncidentReports(int $mainId, array $filters, int $page, int $perPage): array
+    {
+        $pdo = $this->db->pdo();
+        $where = ['ir.main_id = :main_id'];
+        $params = ['main_id' => $mainId];
+
+        $dateFrom = trim((string) ($filters['date_from'] ?? ''));
+        if ($dateFrom !== '') {
+            $where[] = 'ir.report_date >= :date_from';
+            $params['date_from'] = $dateFrom;
+        }
+        $dateTo = trim((string) ($filters['date_to'] ?? ''));
+        if ($dateTo !== '') {
+            $where[] = 'ir.report_date <= :date_to';
+            $params['date_to'] = $dateTo;
+        }
+
+        $search = trim((string) ($filters['search'] ?? ''));
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $searchParts = [
+                'COALESCE(ir.ir_number, \'\') LIKE :search_ir_number',
+                'ir.description LIKE :search_description',
+                'ir.reported_by LIKE :search_reported_by',
+                'CAST(ir.related_transactions AS CHAR) LIKE :search_transactions',
+                'EXISTS (SELECT 1 FROM incident_report_items search_iri'
+                    . ' WHERE search_iri.main_id = ir.main_id AND search_iri.incident_report_id = ir.id'
+                    . ' AND (COALESCE(search_iri.part_no, \'\') LIKE :search_part_no'
+                    . ' OR COALESCE(search_iri.item_code, \'\') LIKE :search_item_code'
+                    . ' OR COALESCE(search_iri.description, \'\') LIKE :search_item_description))',
+            ];
+            foreach (['ir_number', 'description', 'reported_by', 'transactions', 'part_no', 'item_code', 'item_description'] as $key) {
+                $params['search_' . $key] = $like;
+            }
+            $contactIds = $this->contactIdsMatchingName($mainId, $search);
+            if ($contactIds !== []) {
+                $placeholders = [];
+                foreach ($contactIds as $index => $contactId) {
+                    $placeholders[] = ':search_contact_' . $index;
+                    $params['search_contact_' . $index] = $contactId;
+                }
+                $searchParts[] = 'ir.contact_id IN (' . implode(', ', $placeholders) . ')';
+            }
+            $where[] = '(' . implode(' OR ', $searchParts) . ')';
+        }
+
+        $baseWhere = implode(' AND ', $where);
+
+        $countStmt = $pdo->prepare("SELECT approval_status, COUNT(*) AS total FROM incident_reports ir WHERE {$baseWhere} GROUP BY approval_status");
+        $this->bind($countStmt, $params);
+        $countStmt->execute();
+        $counts = ['all' => 0, 'pending' => 0, 'approved' => 0, 'rejected' => 0];
+        foreach ($countStmt->fetchAll(PDO::FETCH_ASSOC) as $countRow) {
+            $statusKey = (string) $countRow['approval_status'];
+            if (isset($counts[$statusKey])) {
+                $counts[$statusKey] = (int) $countRow['total'];
+            }
+            $counts['all'] += (int) $countRow['total'];
+        }
+
+        $status = (string) ($filters['status'] ?? 'all');
+        $listWhere = $baseWhere;
+        if ($status !== 'all') {
+            $listWhere .= ' AND ir.approval_status = :status';
+            $params['status'] = $status;
+        }
+        $total = $counts[$status] ?? 0;
+        $offset = ($page - 1) * $perPage;
+
+        $stmt = $pdo->prepare(<<<SQL
+SELECT
+    ir.id,
+    COALESCE(ir.ir_number, '') AS ir_number,
+    ir.contact_id,
+    ir.report_date,
+    ir.report_time,
+    ir.issue_type,
+    ir.description,
+    ir.reported_by,
+    ir.related_transactions,
+    ir.approval_status,
+    COALESCE(ir.approved_by, '') AS approved_by,
+    ir.approval_date,
+    COALESCE(ir.decision_note, '') AS decision_note,
+    COALESCE(ira.disposition, '') AS return_disposition
+FROM incident_reports ir
+LEFT JOIN incident_return_actions ira
+  ON ira.main_id = ir.main_id AND ira.incident_report_id = ir.id
+WHERE {$listWhere}
+ORDER BY ir.report_date DESC, ir.created_at DESC
+LIMIT {$perPage} OFFSET {$offset}
+SQL);
+        $this->bind($stmt, $params);
+        $stmt->execute();
+
+        $rows = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $id = (string) $row['id'];
+            if (isset($rows[$id])) {
+                continue;
+            }
+            $orders = [];
+            foreach ($this->decodeJsonArray($row['related_transactions'] ?? null) as $transaction) {
+                if (!is_array($transaction)) {
+                    continue;
+                }
+                $number = trim((string) ($transaction['transaction_number'] ?? $transaction['transaction_id'] ?? ''));
+                if ($number !== '') {
+                    $orders[] = [
+                        'number' => $number,
+                        'date' => substr(trim((string) ($transaction['transaction_date'] ?? '')), 0, 10),
+                    ];
+                }
+            }
+            $rows[$id] = [
+                'id' => $id,
+                'ir_number' => (string) $row['ir_number'],
+                'contact_id' => (string) $row['contact_id'],
+                'customer_name' => '',
+                'report_date' => (string) ($row['report_date'] ?? ''),
+                'report_time' => (string) ($row['report_time'] ?? ''),
+                'issue_type' => (string) ($row['issue_type'] ?? 'other'),
+                'description' => (string) ($row['description'] ?? ''),
+                'reported_by' => (string) ($row['reported_by'] ?? ''),
+                'approval_status' => (string) ($row['approval_status'] ?? 'pending'),
+                'approved_by' => (string) $row['approved_by'],
+                'approval_date' => (string) ($row['approval_date'] ?? ''),
+                'decision_note' => (string) $row['decision_note'],
+                'return_disposition' => (string) $row['return_disposition'],
+                'orders' => $orders,
+                'items' => [],
+            ];
+        }
+
+        $rows = $this->attachIncidentItems($mainId, $rows);
+        $rows = $this->attachCustomerNames($mainId, array_values($rows));
+
+        return [
+            'reports' => $rows,
+            'counts' => $counts,
+            'meta' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'total_pages' => max(1, (int) ceil($total / $perPage)),
+                'status' => $status,
+            ],
+        ];
+    }
+
+    /** @return array<int, string> */
+    private function contactIdsMatchingName(int $mainId, string $search): array
+    {
+        try {
+            $stmt = $this->db->pdo()->prepare(
+                'SELECT lsessionid FROM tblpatient
+                 WHERE lmain_id = :main_id AND COALESCE(ldeleted, 0) = 0 AND lcompany LIKE :search
+                 LIMIT 200'
+            );
+            $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
+            $stmt->bindValue('search', '%' . $search . '%', PDO::PARAM_STR);
+            $stmt->execute();
+            return array_values(array_filter(array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN))));
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $rows keyed by incident report id
+     * @return array<string, array<string, mixed>>
+     */
+    private function attachIncidentItems(int $mainId, array $rows): array
+    {
+        $ids = array_keys($rows);
+        if ($ids === []) {
+            return $rows;
+        }
+        $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+        $stmt = $this->db->pdo()->prepare(
+            "SELECT incident_report_id, COALESCE(part_no, '') AS part_no, COALESCE(item_code, '') AS item_code,
+                    COALESCE(description, '') AS description, quantity
+             FROM incident_report_items
+             WHERE main_id = ? AND incident_report_id IN ({$placeholders})
+             ORDER BY id ASC"
+        );
+        $stmt->execute([$mainId, ...array_map('strval', $ids)]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+            $reportId = (string) $item['incident_report_id'];
+            if (!isset($rows[$reportId])) {
+                continue;
+            }
+            $rows[$reportId]['items'][] = [
+                'part_no' => (string) $item['part_no'],
+                'item_code' => (string) $item['item_code'],
+                'description' => (string) $item['description'],
+                'quantity' => $item['quantity'] === null ? null : (float) $item['quantity'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array<string, mixed>>
+     */
+    private function attachCustomerNames(int $mainId, array $rows): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(
+            static fn (array $row): string => (string) $row['contact_id'],
+            $rows
+        ))));
+        if ($ids === []) {
+            return $rows;
+        }
+        $names = [];
+        try {
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
+                $stmt = $this->db->pdo()->prepare(
+                    "SELECT lsessionid, lcompany FROM tblpatient
+                     WHERE lmain_id = ? AND lsessionid IN ({$placeholders})"
+                );
+                $stmt->execute([$mainId, ...$chunk]);
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $patient) {
+                    $names[(string) $patient['lsessionid']] = trim((string) ($patient['lcompany'] ?? ''));
+                }
+            }
+        } catch (\Throwable $e) {
+            return $rows;
+        }
+        foreach ($rows as &$row) {
+            $row['customer_name'] = $names[$row['contact_id']] ?? '';
+        }
+        unset($row);
+
+        return $rows;
+    }
+
+    /**
      * Match one Incident Item group using the same COALESCE identity as the grouped report.
      *
      * @param array<string, string|int> $filters

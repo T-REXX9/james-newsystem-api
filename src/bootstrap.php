@@ -1185,6 +1185,7 @@ function app_router(): Router
     $router->get('/api/v1/fast-slow-inventory-report', $requireViewAuth([$fastSlowInventoryReportController, 'report'], 'Fast/Slow Inventory Report'));
     $router->get('/api/v1/incident-items-report', $requireBearerAuthWithClaims([$incidentItemsReportController, 'report']));
     $router->get('/api/v1/incident-items-report/incidents', $requireBearerAuthWithClaims([$incidentItemsReportController, 'listItemIncidents']));
+    $router->get('/api/v1/incident-items-report/reports', $requireViewAuth([$incidentItemsReportController, 'listIncidentReports'], 'Incident Reports'));
     $router->get('/api/v1/incident-items-report/incidents/{reportId}', $requireBearerAuthWithClaims([$incidentItemsReportController, 'showIncident']));
     $router->post('/api/v1/incident-report-items', $requireActionAuth([$incidentItemsReportController, 'create'], 'Incident Report', 'add'));
     $router->get('/api/v1/freight-charges', $requireViewAuth([$freightChargesController, 'list'], 'Freight Charges'));
