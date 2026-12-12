@@ -30,6 +30,27 @@ final class StaffActivityLinkResolver
     public const PAYMENT_TERMS = 'maintenance-customer-payment-terms';
     public const SERVER_MAINTENANCE = 'maintenance-profile-server-maintenance';
 
+    /**
+     * Document pages that open by the record's internal ID. Numbers repeat in
+     * imported data (order slips, invoices, purchase orders), so the server
+     * picks the exact record and the page never has to search by number.
+     *
+     * page => [table, number column, ID column, main-ID column|null, time column|null, extra condition, tab, payload key]
+     *
+     * @var array<string, array{0: string, 1: string, 2: string, 3: ?string, 4: ?string, 5: string, 6: string, 7: string}>
+     */
+    private const DOCUMENTS = [
+        'order slip' => ['tbldelivery_receipt', 'linvoice_no', 'lrefno', 'lmain_id', 'ldatetime', '', 'sales-transaction-order-slip', 'orderSlipId'],
+        'invoice' => ['tblinvoice_list', 'linvoice_no', 'lrefno', 'lmain_id', 'ldatetime', '', 'sales-transaction-invoice', 'invoiceId'],
+        'adjustment entry' => ['tbladjustment', 'lno', 'lrefno', null, 'created_at', '', 'accounting-transactions-adjustment-entry', 'adjustmentRefNo'],
+        'sales return entry' => ['tblcredit_memo', 'lcredit_no', 'lrefno', 'lmainid', 'ldatetime', '', 'accounting-transactions-sales-return-credit', 'salesReturnRefNo'],
+        'sales return' => ['tblcredit_memo', 'lcredit_no', 'lrefno', 'lmainid', 'ldatetime', '', 'accounting-transactions-sales-return-credit', 'salesReturnRefNo'],
+        'purchase order' => ['tblpo_list', 'lpurchaseno', 'lrefno', 'lmain_id', null, 'COALESCE(ldeleted, 0) = 0', 'warehouse-purchasing-purchase-order', 'poId'],
+    ];
+
+    /** @var array<string, list<array{id: string, at: string, lid: int}>> "page|number or ID" => matching live records */
+    private array $documents = [];
+
     /** @var array<string, array<string, string>> lookup cache: kind => id => value */
     private array $cache = [];
 
@@ -52,6 +73,9 @@ final class StaffActivityLinkResolver
             }
             if ($link !== null) {
                 $events[$i]['link'] = $link;
+            } elseif (self::isDocumentEvent($event)) {
+                // The record was deleted (or this entry is the deletion): nothing to open.
+                $events[$i]['link'] = false;
             }
             unset($events[$i]['target_route'], $events[$i]['target_refs']);
         }
@@ -71,6 +95,9 @@ final class StaffActivityLinkResolver
 
         if ($kind === 'call') {
             return $this->callLink($mainId, $userId, $event, $refs);
+        }
+        if (self::isDocumentEvent($event)) {
+            return $this->documentLink($event);
         }
         if ($kind === 'view') {
             return $route === '' ? null : $this->viewLink($route, trim((string) ($event['refno'] ?? '')));
@@ -193,8 +220,7 @@ final class StaffActivityLinkResolver
             return self::product($refs['productSession'] ?? '');
         }
         if (str_starts_with($route, 'payment-terms')) {
-            $termId = $refs['termId'] ?? $created;
-            return ['tab' => self::PAYMENT_TERMS, 'payload' => array_filter(['focusId' => $termId])];
+            return $this->paymentTerm($refs['termId'] ?? $created, (string) ($event['action'] ?? ''));
         }
         if (str_starts_with($route, 'server-maintenance/automatic-backup')) {
             return ['tab' => self::SERVER_MAINTENANCE, 'payload' => ['section' => 'automatic-backup']];
@@ -234,7 +260,8 @@ final class StaffActivityLinkResolver
                 return self::customerTab($this->lookup('log_contact', $refno), 'overview', '');
             }
             if ($action === 'verify prospect' || str_starts_with($action, 'reject prospect')) {
-                return self::customerTab($refno, 'overview', '');
+                // Older rows keep the company name; newer ones the customer's ID.
+                return self::customerTab($this->customerByName($userId, $refno, $action, $at), 'overview', '');
             }
             if ($action === 'update call bookmark') {
                 return self::dailyCall(['workspace' => 'customers']);
@@ -282,8 +309,8 @@ final class StaffActivityLinkResolver
         if ($page === 'customer requests' && $refno !== '') {
             return self::dailyCall(['workspace' => 'approvals', 'requestId' => $refno]);
         }
-        if ($page === 'payment terms' && $refno !== '' && $action !== 'delete') {
-            return ['tab' => self::PAYMENT_TERMS, 'payload' => ['focusId' => $refno]];
+        if ($page === 'payment terms' && $refno !== '') {
+            return $this->paymentTerm($refno, $action);
         }
         if ($page === 'server maintenance' && str_contains($action, 'automatic backup')) {
             return ['tab' => self::SERVER_MAINTENANCE, 'payload' => ['section' => 'automatic-backup']];
@@ -369,6 +396,156 @@ final class StaffActivityLinkResolver
         return self::dailyCall(array_filter(['workspace' => 'training', $key => $id]));
     }
 
+    /** @param array<string, mixed> $event */
+    private static function isDocumentEvent(array $event): bool
+    {
+        $kind = (string) ($event['kind'] ?? '');
+        $page = strtolower(trim((string) ($event['page'] ?? '')));
+
+        return ($kind === 'action' || $kind === 'view') && isset(self::DOCUMENTS[$page])
+            && trim((string) ($event['refno'] ?? '')) !== '';
+    }
+
+    /**
+     * The exact document: by its ID when the entry kept it, else by number —
+     * the one saved at that moment when the number repeats, else the latest
+     * saved before the entry. Deleted documents and deletions have no link.
+     *
+     * @param array<string, mixed> $event
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function documentLink(array $event): ?array
+    {
+        $page = strtolower(trim((string) ($event['page'] ?? '')));
+        $action = strtolower(trim((string) ($event['action'] ?? '')));
+        if (str_starts_with($action, 'delete')) {
+            return null;
+        }
+        [, , , , , , $tab, $key] = self::DOCUMENTS[$page];
+        $ref = trim((string) ($event['refno'] ?? ''));
+        $matches = $this->documents[self::documentKey($page, $ref)] ?? [];
+        $byId = array_values(array_filter($matches, static fn (array $row): bool => $row['id'] === $ref));
+        $id = $byId !== [] ? $ref : $this->pickDocument($matches, (string) ($event['at'] ?? ''));
+
+        return $id === '' ? null : ['tab' => $tab, 'payload' => [$key => $id]];
+    }
+
+    /** @param list<array{id: string, at: string, lid: int}> $matches */
+    private function pickDocument(array $matches, string $at): string
+    {
+        if ($matches === []) {
+            return '';
+        }
+        if (count($matches) === 1 || strlen($at) < 16) {
+            usort($matches, static fn (array $a, array $b): int => $b['lid'] <=> $a['lid']);
+            return $matches[0]['id'];
+        }
+        $eventTime = strtotime($at) ?: 0;
+        $closest = null;
+        $closestGap = PHP_INT_MAX;
+        $latestBefore = null;
+        foreach ($matches as $row) {
+            $time = $row['at'] !== '' ? (strtotime($row['at']) ?: 0) : 0;
+            $gap = abs($time - $eventTime);
+            if ($time > 0 && $gap <= 180 && $gap < $closestGap) {
+                $closest = $row;
+                $closestGap = $gap;
+            }
+            if ($time > 0 && $time <= $eventTime + 180 && ($latestBefore === null || $time > (strtotime($latestBefore['at']) ?: 0))) {
+                $latestBefore = $row;
+            }
+        }
+        if ($closest !== null) {
+            return $closest['id'];
+        }
+        if ($latestBefore !== null) {
+            return $latestBefore['id'];
+        }
+        usort($matches, static fn (array $a, array $b): int => $b['lid'] <=> $a['lid']);
+
+        return $matches[0]['id'];
+    }
+
+    private static function documentKey(string $page, string $ref): string
+    {
+        return $page . '|' . strtolower($ref);
+    }
+
+    /** Loads the documents the events name, one query per page. */
+    private function prefetchDocuments(int $mainId, array $events): void
+    {
+        $refsByPage = [];
+        foreach ($events as $event) {
+            if (self::isDocumentEvent($event)) {
+                $page = strtolower(trim((string) $event['page']));
+                $refsByPage[$page][] = trim((string) $event['refno']);
+            }
+        }
+        foreach ($refsByPage as $page => $refs) {
+            [$table, $numberColumn, $idColumn, $mainColumn, $timeColumn, $extra] = self::DOCUMENTS[$page];
+            $refs = array_values(array_unique($refs));
+            $marks = implode(',', array_fill(0, count($refs), '?'));
+            $where = ["($numberColumn IN ($marks) OR $idColumn IN ($marks))"];
+            $params = array_merge($refs, $refs);
+            if ($mainColumn !== null) {
+                $where[] = "$mainColumn = ?";
+                $params[] = $mainId;
+            }
+            if ($extra !== '') {
+                $where[] = $extra;
+            }
+            $time = $timeColumn !== null ? "COALESCE($timeColumn, '')" : "''";
+            try {
+                $stmt = $this->pdo->prepare(
+                    "SELECT $numberColumn, $idColumn, $time, lid FROM $table WHERE " . implode(' AND ', $where)
+                );
+                $stmt->execute($params);
+                foreach ($stmt->fetchAll(PDO::FETCH_NUM) as [$number, $id, $at, $lid]) {
+                    $row = ['id' => trim((string) $id), 'at' => (string) $at, 'lid' => (int) $lid];
+                    if ($row['id'] === '') {
+                        continue;
+                    }
+                    $this->documents[self::documentKey($page, trim((string) $number))][] = $row;
+                    $this->documents[self::documentKey($page, $row['id'])][] = $row;
+                }
+            } catch (Throwable) {
+                // A missing table only means fewer exact links.
+            }
+        }
+    }
+
+    /** @var array<string, true>|null payment term IDs that still exist */
+    private ?array $termIds = null;
+
+    /**
+     * Payment Terms at that term; none once it was deleted (or for the deletion).
+     *
+     * @return array{tab: string, payload: array<string, string>}|null
+     */
+    private function paymentTerm(string $termId, string $action): ?array
+    {
+        if (str_starts_with(strtolower(trim($action)), 'delete')) {
+            return null;
+        }
+        if ($termId === '') {
+            return ['tab' => self::PAYMENT_TERMS, 'payload' => []];
+        }
+        if ($this->termIds === null) {
+            $this->termIds = [];
+            try {
+                $stmt = $this->pdo->prepare('SELECT CAST(lid AS CHAR) FROM tblterms WHERE lmainid = ?');
+                $stmt->execute([$this->playbookMainId]);
+                foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
+                    $this->termIds[(string) $id] = true;
+                }
+            } catch (Throwable) {
+                // A missing table only means fewer exact links.
+            }
+        }
+
+        return isset($this->termIds[$termId]) ? ['tab' => self::PAYMENT_TERMS, 'payload' => ['focusId' => $termId]] : null;
+    }
+
     /** @var array<string, array<string, true>> subjectId|folderId => IDs not deleted */
     private array $playbookIds = [];
 
@@ -434,6 +611,9 @@ final class StaffActivityLinkResolver
     {
         $this->playbookMainId = $mainId;
         $this->playbookIds = [];
+        $this->documents = [];
+        $this->termIds = null;
+        $this->prefetchDocuments($mainId, $events);
         $want = [
             'thread_contact' => [], 'incident_contact' => [], 'log_contact' => [], 'payment_collection' => [],
             'collection_by_no' => [], 'product_by_code' => [],
@@ -460,7 +640,8 @@ final class StaffActivityLinkResolver
             if ($route === '' && $page === 'product database' && $refno !== '') {
                 $want['product_by_code'][] = $refno;
             }
-            if ($route === '' && $page === 'customer database' && $refno !== '') {
+            if ($route === '' && $refno !== '' && ($page === 'customer database'
+                || ($page === 'daily call monitoring dashboard' && ($action === 'verify prospect' || str_starts_with($action, 'reject prospect'))))) {
                 $customerNames[] = $refno;
             }
             if ($route === '' && $page === 'daily call monitoring dashboard' && $refno !== '') {

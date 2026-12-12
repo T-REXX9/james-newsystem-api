@@ -30,6 +30,8 @@ $cleanup = static function () use ($pdo, $mainId): void {
     $pdo->prepare('DELETE FROM call_report_threads WHERE main_id = ?')->execute([$mainId]);
     $pdo->prepare('DELETE FROM tblpatient WHERE lmain_id = ?')->execute([$mainId]);
     $pdo->prepare('DELETE FROM daily_call_qa_subjects WHERE main_id = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM tbldelivery_receipt WHERE lmain_id = ?')->execute([$mainId]);
+    $pdo->prepare('DELETE FROM tblterms WHERE lmainid = ?')->execute([$mainId]);
 };
 $link = static function (array $event) use ($resolver, $mainId, $userId): ?array {
     return $resolver->resolve($mainId, $userId, [$event])[0]['link'] ?? null;
@@ -89,10 +91,17 @@ try {
     $got = $subjectLink($deletedSubjectId);
     $check('deleted playbook subject has no link', $got === null, $got);
 
-    $got = $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Payment Terms', 'action' => 'Update',
-        'refno' => '11', 'target_route' => '/api/v1/payment-terms/{termId}', 'target_refs' => json_encode(['termId' => '11'])]);
+    $pdo->prepare("INSERT INTO tblterms (lmainid, lterms, lrefno) VALUES (?, 'SALINK TERM', 'SALINK-TERM')")->execute([$mainId]);
+    $termId = (string) $pdo->lastInsertId();
+    $termLink = static fn (string $action, string $id) => $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Payment Terms',
+        'action' => $action, 'refno' => $id, 'target_route' => '/api/v1/payment-terms/{termId}', 'target_refs' => json_encode(['termId' => $id])]);
+    $got = $termLink('Update', $termId);
     $check('payment term opens Payment Terms at that term',
-        $got === ['tab' => 'maintenance-customer-payment-terms', 'payload' => ['focusId' => '11']], $got);
+        $got === ['tab' => 'maintenance-customer-payment-terms', 'payload' => ['focusId' => $termId]], $got);
+    $got = $termLink('Update', '999999999');
+    $check('deleted payment term has no link', $got === null, $got);
+    $got = $termLink('Delete', $termId);
+    $check('deleting a payment term has no link', $got === null, $got);
 
     // Older entries: matched by staff member and minute.
     $legacy = ['kind' => 'action', 'at' => '2026-12-11 09:07:10', 'page' => 'Daily Call Monitoring Dashboard',
@@ -143,6 +152,25 @@ try {
     $check('shared name on an update has no link rather than a guess', $got === null, $got);
     $got = $customerLink('Create', 'Salink Gone Co');
     $check('deleted customer has no link', $got === null, $got);
+
+    // Documents open by their internal ID; repeated numbers pick the one saved at that moment.
+    $insertSlip = $pdo->prepare('INSERT INTO tbldelivery_receipt (lmain_id, lrefno, linvoice_no, ldatetime) VALUES (?, ?, ?, ?)');
+    $insertSlip->execute([$mainId, 'SALINK-OS-OLD', 'N-SALINK1', '2021-07-29 10:00:00']);
+    $insertSlip->execute([$mainId, 'SALINK-OS-NEW', 'N-SALINK1', '2026-12-11 09:30:05']);
+    $slipLink = static fn (string $action, string $ref, string $at) => $resolver->resolve($mainId, $userId, [[
+        'kind' => 'action', 'at' => $at, 'page' => 'Order Slip', 'action' => $action, 'refno' => $ref, 'detail' => '',
+    ]])[0]['link'] ?? null;
+    $toSlip = static fn (string $id) => ['tab' => 'sales-transaction-order-slip', 'payload' => ['orderSlipId' => $id]];
+    $got = $slipLink('Create', 'N-SALINK1', '2026-12-11 09:30:00');
+    $check('repeated order slip number opens the slip saved at that moment', $got === $toSlip('SALINK-OS-NEW'), $got);
+    $got = $slipLink('Post', 'N-SALINK1', '2022-01-01 08:00:00');
+    $check('repeated number on a later action opens the latest slip saved before it', $got === $toSlip('SALINK-OS-OLD'), $got);
+    $got = $slipLink('Update', 'SALINK-OS-OLD', '2026-12-11 10:00:00');
+    $check('entry that kept the internal ID opens that slip', $got === $toSlip('SALINK-OS-OLD'), $got);
+    $got = $slipLink('Delete', 'N-SALINK1', '2026-12-11 10:00:00');
+    $check('a deletion has no link, and the browser is told not to guess', $got === false, $got);
+    $got = $slipLink('Create', 'N-SALINK-GONE', '2026-12-11 10:00:00');
+    $check('a slip that no longer exists has no link', $got === false, $got);
 
     $check('deleted record has no link', $link(['kind' => 'action', 'at' => '2026-12-11 10:00:00', 'page' => 'Daily Call Monitoring Dashboard',
         'action' => 'Update Incident Reports Decision', 'refno' => 'NO-SUCH-REPORT']) === null);
