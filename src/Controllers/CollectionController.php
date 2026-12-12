@@ -227,7 +227,20 @@ final class CollectionController
             throw new HttpException(422, 'itemId is required');
         }
 
-        $this->repo->deleteCollectionItem($itemId);
+        $mainId = (int) ($body['main_id'] ?? 0);
+        $userId = (int) ($body['user_id'] ?? 0);
+        if ($mainId <= 0 || $userId <= 0) {
+            throw new HttpException(422, 'Authenticated account details are required');
+        }
+
+        try {
+            $this->repo->deleteCollectionItem($itemId, $mainId, $userId);
+        } catch (\RuntimeException $e) {
+            if ($e->getMessage() === 'Collection item not found') {
+                throw new HttpException(404, $e->getMessage());
+            }
+            throw $e;
+        }
         return ['deleted' => true, 'collection_item_id' => $itemId];
     }
 

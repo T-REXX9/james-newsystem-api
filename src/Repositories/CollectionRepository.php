@@ -1026,31 +1026,50 @@ SQL;
         }
     }
 
-    public function deleteCollectionItem(int $itemId): void
+    public function deleteCollectionItem(int $itemId, int $mainId, int $userId): void
     {
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $lockClause = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
             $stmtCheck = $pdo->prepare(
-                'SELECT lcollection_status, lpost
-                 FROM tblcollection_item
-                 WHERE lid = :item_id
-                 FOR UPDATE'
+                'SELECT ci.lrefno, ci.lcollection_status, ci.lpost, ci.lcustomer_fname, ci.lcustomer, ci.lamt, ci.lstatus
+                 FROM tblcollection_item ci
+                 INNER JOIN tblcollection col ON col.lrefno = ci.lrefno
+                 WHERE ci.lid = :item_id AND col.lmain_id = :main_id' . $lockClause
             );
-            $stmtCheck->execute(['item_id' => $itemId]);
+            $stmtCheck->execute(['item_id' => $itemId, 'main_id' => $mainId]);
             $item = $stmtCheck->fetch(PDO::FETCH_ASSOC);
             if ($item === false) {
                 throw new RuntimeException('Collection item not found');
             }
-            if ((int) ($item['lpost'] ?? 0) === 1 || (string) ($item['lcollection_status'] ?? '') !== 'Pending') {
-                throw new RuntimeException('Only pending collection items can be deleted');
-            }
+            $refno = (string) $item['lrefno'];
+            $isPosted = (int) ($item['lpost'] ?? 0) === 1 || (string) ($item['lcollection_status'] ?? '') === 'Posted';
+
+            // A posted line wrote DCR ledger row(s) for this report; remove them so the
+            // customer balance no longer counts the deleted (e.g. double-posted) payment.
+            $stmtLedger = $pdo->prepare(
+                'DELETE FROM tblledger
+                 WHERE lcollection_id = :item_id AND lrefno = :refno AND lref_name = :ref_name'
+            );
+            $stmtLedger->execute(['item_id' => $itemId, 'refno' => $refno, 'ref_name' => 'DCR']);
 
             $stmtTx = $pdo->prepare('DELETE FROM tblcollection_item_transactions WHERE lcollection_itemid = :item_id');
             $stmtTx->execute(['item_id' => $itemId]);
 
             $stmtItem = $pdo->prepare('DELETE FROM tblcollection_item WHERE lid = :item_id');
             $stmtItem->execute(['item_id' => $itemId]);
+
+            (new AuditTrailWriter($pdo))->write(
+                $mainId,
+                $userId,
+                'Daily Collection Entry',
+                'Delete Collection Payment',
+                $refno,
+                'Payment line ' . $itemId . ' (' . ((string) ($item['lcustomer_fname'] ?: $item['lcustomer'])) . ', ' . number_format((float) $item['lamt'], 2) . ')',
+                $isPosted ? 'Posted' : (string) ($item['lcollection_status'] ?? 'Pending'),
+                'Deleted'
+            );
 
             $pdo->commit();
         } catch (\Throwable $e) {
@@ -1301,6 +1320,10 @@ SQL;
 
                 $item = $this->getCollectionItem($itemId);
                 if ($item === null || (string) $item['lrefno'] !== $collectionRefno) {
+                    continue;
+                }
+                // Never post a line twice; a second ledger row would double-count the payment.
+                if ((int) ($item['lpost'] ?? 0) === 1 || (string) ($item['lcollection_status'] ?? '') === 'Posted') {
                     continue;
                 }
 
