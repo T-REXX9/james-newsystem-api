@@ -9,6 +9,7 @@ use App\Repositories\CallReportRepository;
 use App\Repositories\CustomerDatabaseRepository;
 use App\Repositories\CustomerRepository;
 use App\Repositories\DailyCallMonitoringRepository;
+use App\Support\IncidentReportExplanationStore;
 use App\Support\Exceptions\HttpException;
 use App\Support\CustomerMergeRedirectResolver;
 use InvalidArgumentException;
@@ -394,6 +395,11 @@ final class DailyCallMonitoringController
         if (in_array($issueType, ['product_quality', 'delivery'], true) && $items === []) {
             throw new HttpException(422, 'Select at least one affected part from the order.');
         }
+        try {
+            $subject = IncidentReportExplanationStore::normalizeSubject($body['subject'] ?? '');
+        } catch (InvalidArgumentException $error) {
+            throw new HttpException(422, $error->getMessage());
+        }
 
         try {
             return $this->repo->createIncidentReport($mainId, $authenticatedUserId, [
@@ -404,6 +410,7 @@ final class DailyCallMonitoringController
                 'incident_date' => $body['incident_date'],
                 'incident_time' => $body['incident_time'],
                 'issue_type' => $issueType,
+                'subject' => $subject,
                 'description' => trim((string) $body['description']),
                 'reported_by' => trim((string) $body['reported_by']),
                 'done_by' => trim((string) $body['done_by']),
@@ -523,6 +530,62 @@ final class DailyCallMonitoringController
         } catch (\RuntimeException $error) {
             throw new HttpException(409, $error->getMessage());
         }
+    }
+
+    /** Case 189: add another "explain the incident" entry, with optional new evidence. */
+    public function addIncidentReportExplanation(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $userId, $reportId] = $this->incidentWriteScope($params, $body);
+        $explanation = trim((string) ($body['explanation'] ?? ''));
+        if ($explanation === '') {
+            throw new HttpException(422, 'Explain the incident before saving.');
+        }
+        if (strlen($explanation) > 10000) {
+            throw new HttpException(422, 'The explanation cannot exceed 10000 characters.');
+        }
+
+        try {
+            $attachments = IncidentReportExplanationStore::normalizeAttachments($body['attachments'] ?? []);
+            return $this->repo->addIncidentReportExplanation($mainId, $userId, $reportId, $explanation, $attachments);
+        } catch (InvalidArgumentException $error) {
+            throw new HttpException(422, $error->getMessage());
+        } catch (\RuntimeException $error) {
+            throw new HttpException(404, $error->getMessage());
+        }
+    }
+
+    /** Case 189: set the subject (factory defect, not the same as sample, wrong item, others). */
+    public function setIncidentReportSubject(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, , $reportId] = $this->incidentWriteScope($params, $body);
+        try {
+            $subject = IncidentReportExplanationStore::normalizeSubject($body['subject'] ?? '');
+            return $this->repo->setIncidentReportSubject($mainId, $reportId, $subject);
+        } catch (InvalidArgumentException $error) {
+            throw new HttpException(422, $error->getMessage());
+        } catch (\RuntimeException $error) {
+            throw new HttpException(409, $error->getMessage());
+        }
+    }
+
+    /** @return array{0:int, 1:int, 2:string} */
+    private function incidentWriteScope(array $params, array $body): array
+    {
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $userId = (int) ($claims['sub'] ?? 0);
+        $mainId = (int) ($body['main_id'] ?? 0);
+        if ($userId <= 0 || $mainId <= 0) {
+            throw new HttpException(422, 'main_id and an authenticated account are required');
+        }
+        if ((int) ($claims['main_userid'] ?? $mainId) !== $mainId) {
+            throw new HttpException(403, 'Invalid account scope');
+        }
+        $reportId = trim((string) ($params['reportId'] ?? ''));
+        if ($reportId === '') {
+            throw new HttpException(422, 'reportId is required');
+        }
+
+        return [$mainId, $userId, $reportId];
     }
 
     public function reviewIncidentReport(array $params = [], array $query = [], array $body = []): array

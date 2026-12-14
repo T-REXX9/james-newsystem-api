@@ -1281,7 +1281,9 @@ SQL;
         }
 
         $incidentStmt = $pdo->prepare(
-            "SELECT CAST(itm.lsession AS CHAR) AS item_session, COUNT(DISTINCT iri.id) AS report_count
+            "SELECT CAST(itm.lsession AS CHAR) AS item_session, COUNT(DISTINCT iri.id) AS report_count,
+                    COUNT(DISTINCT CASE WHEN ir.subject = 'factory_defect' AND ir.approval_status <> 'rejected'
+                                        THEN ir.id END) AS factory_defect_count
              FROM tblinventory_item itm
              LEFT JOIN incident_report_items iri
                ON iri.main_id = itm.lmain_id
@@ -1291,13 +1293,18 @@ SQL;
                  OR (COALESCE(iri.item_code, '') <> '' AND iri.item_code = itm.litemcode)
                  OR (COALESCE(iri.part_no, '') <> '' AND iri.part_no = itm.lpartno)
               )
+             LEFT JOIN incident_reports ir
+               ON ir.main_id = iri.main_id AND ir.id = iri.incident_report_id
              WHERE itm.lsession IN ({$placeholders})
              GROUP BY itm.lsession"
         );
         $incidentStmt->execute($sessions);
         $incidents = [];
+        $factoryDefects = [];
         foreach ($incidentStmt->fetchAll(PDO::FETCH_ASSOC) as $incident) {
             $incidents[(string) $incident['item_session']] = (int) ($incident['report_count'] ?? 0);
+            // Case 189: incident reports with the "Factory defect" subject (disapproved ones excluded).
+            $factoryDefects[(string) $incident['item_session']] = (int) ($incident['factory_defect_count'] ?? 0);
         }
 
         $returnStmt = $pdo->prepare(
@@ -1333,6 +1340,7 @@ SQL;
             $row['last_receive_is_backdated'] = $lastReceive['is_backdated'] ?? null;
             $row['last_receive_status'] = (string) ($lastReceive['status'] ?? '');
             $row['incident_report_count'] = $incidents[$session] ?? 0;
+            $row['factory_defect_count'] = $factoryDefects[$session] ?? 0;
             $row['return_report_count'] = $returns[$session] ?? 0;
         }
         unset($row);

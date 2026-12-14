@@ -8,6 +8,7 @@ use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\DailyCallAccessPolicy;
 use App\Support\DailyCallClaimPolicy;
+use App\Support\IncidentReportExplanationStore;
 use App\Support\IncidentReportOrderStore;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\Exceptions\HttpException;
@@ -2487,6 +2488,7 @@ SELECT
     ir.incident_date,
     ir.incident_time,
     ir.issue_type,
+    ir.subject,
     ir.description,
     ir.reported_by,
     ir.done_by,
@@ -2545,8 +2547,10 @@ SQL);
         ]);
         $incidentRows = $incidentStmt->fetchAll(PDO::FETCH_ASSOC);
         $itemsByReport = $this->incidentOrders()->itemsForReports($mainId, array_column($incidentRows, 'id'));
+        $explanationsByReport = $this->incidentExplanations()->forReports($mainId, array_column($incidentRows, 'id'));
         foreach ($incidentRows as &$incidentRow) {
             $incidentRow['items'] = $itemsByReport[(string) $incidentRow['id']] ?? [];
+            $incidentRow['explanations'] = $explanationsByReport[(string) $incidentRow['id']] ?? [];
             $incidentRow['attachments'] = $this->decodeJsonArray($incidentRow['attachments'] ?? null);
             $incidentRow['related_transactions'] = $this->decodeJsonArray($incidentRow['related_transactions'] ?? null);
             $incidentRow['customer_incident_count'] = (int) ($incidentRow['customer_incident_count'] ?? 0);
@@ -2677,6 +2681,7 @@ SQL;
             'incident_date' => $incidentDate,
             'incident_time' => $incidentTime,
             'issue_type' => (string) $data['issue_type'],
+            'subject' => $data['subject'] ?? null,
             'description' => (string) $data['description'],
             'reported_by' => (string) $data['reported_by'],
             'done_by' => (string) $data['done_by'],
@@ -2696,6 +2701,7 @@ UPDATE incident_reports SET
     incident_date = :incident_date,
     incident_time = :incident_time,
     issue_type = :issue_type,
+    subject = COALESCE(:subject, subject),
     description = :description,
     reported_by = :reported_by,
     done_by = :done_by,
@@ -2710,11 +2716,11 @@ SQL);
         } else {
             $stmt = $pdo->prepare(<<<'SQL'
 INSERT INTO incident_reports (
-    id, ir_number, main_id, contact_id, report_date, report_time, incident_date, incident_time, issue_type,
+    id, ir_number, main_id, contact_id, report_date, report_time, incident_date, incident_time, issue_type, subject,
     description, reported_by, done_by, attachments, related_transactions,
     approval_status, notes, created_by_user_id
 ) VALUES (
-    :id, :ir_number, :main_id, :contact_id, :report_date, :report_time, :incident_date, :incident_time, :issue_type,
+    :id, :ir_number, :main_id, :contact_id, :report_date, :report_time, :incident_date, :incident_time, :issue_type, :subject,
     :description, :reported_by, :done_by, :attachments, :related_transactions,
     'pending', :notes, :created_by_user_id
 )
@@ -2792,6 +2798,71 @@ SQL);
             throw new \RuntimeException('Failed to load updated incident report');
         }
         return $updated;
+    }
+
+    /**
+     * Case 189 (owner follow-up 2026-12-14): add another "explain the incident"
+     * entry (and optional new evidence) to an incident report, instead of
+     * opening a new incident report # for the same issue.
+     *
+     * @param array<int, string> $attachments
+     */
+    public function addIncidentReportExplanation(
+        int $mainId,
+        int $userId,
+        string $reportId,
+        string $explanation,
+        array $attachments
+    ): array {
+        $this->incidentReportStatus($mainId, $reportId);
+        $this->incidentExplanations()->add($mainId, $reportId, $userId, $explanation, $attachments);
+
+        $updated = $this->getIncidentReportById($mainId, $reportId);
+        if ($updated === null) {
+            throw new \RuntimeException('Failed to load updated incident report');
+        }
+        return $updated;
+    }
+
+    /**
+     * Case 189 (owner follow-up 2026-12-14): set the subject (factory defect, ...).
+     * It can change while the report is pending; older reports with no subject
+     * can always get one so the Product Database factory-defect count is right.
+     */
+    public function setIncidentReportSubject(int $mainId, string $reportId, string $subject): array
+    {
+        $current = $this->incidentReportStatus($mainId, $reportId);
+        if ($current['approval_status'] !== 'pending' && $current['subject'] !== '') {
+            throw new \RuntimeException('This incident report has already been reviewed; its subject can no longer be changed');
+        }
+        $this->db->pdo()->prepare(
+            'UPDATE incident_reports SET subject = :subject, updated_at = CURRENT_TIMESTAMP(3)
+             WHERE main_id = :main_id AND id = :id'
+        )->execute(['subject' => $subject, 'main_id' => $mainId, 'id' => $reportId]);
+
+        $updated = $this->getIncidentReportById($mainId, $reportId);
+        if ($updated === null) {
+            throw new \RuntimeException('Failed to load updated incident report');
+        }
+        return $updated;
+    }
+
+    /** @return array{approval_status:string, subject:string} */
+    private function incidentReportStatus(int $mainId, string $reportId): array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            "SELECT approval_status, COALESCE(subject, '') AS subject FROM incident_reports
+             WHERE main_id = :main_id AND id = :id LIMIT 1"
+        );
+        $stmt->execute(['main_id' => $mainId, 'id' => $reportId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            throw new \RuntimeException('Incident report not found');
+        }
+        return [
+            'approval_status' => strtolower((string) ($row['approval_status'] ?? 'pending')),
+            'subject' => (string) $row['subject'],
+        ];
     }
 
     /**
@@ -2876,6 +2947,11 @@ SQL);
         }
 
         return ['order' => $order, 'lines' => $this->incidentOrders()->orderLines($order['type'], $order['refno'])];
+    }
+
+    private function incidentExplanations(): IncidentReportExplanationStore
+    {
+        return new IncidentReportExplanationStore($this->db);
     }
 
     private function incidentOrders(): IncidentReportOrderStore
@@ -4216,6 +4292,7 @@ SELECT
     ir.incident_date,
     ir.incident_time,
     ir.issue_type,
+    ir.subject,
     ir.description,
     ir.reported_by,
     ir.done_by,
@@ -4279,6 +4356,7 @@ SQL);
         $row['item_incident_count'] = (int) ($row['item_incident_count'] ?? 0);
         $row['message_editable'] = (int) ($row['message_editable'] ?? 0) === 1;
         $row['items'] = $this->incidentOrders()->itemsForReports($mainId, [$reportId])[$reportId] ?? [];
+        $row['explanations'] = $this->incidentExplanations()->forReports($mainId, [$reportId])[$reportId] ?? [];
         $row['return_action'] = !empty($row['return_action_id']) ? [
             'id' => (string) $row['return_action_id'],
             'disposition' => (string) ($row['return_disposition'] ?? ''),

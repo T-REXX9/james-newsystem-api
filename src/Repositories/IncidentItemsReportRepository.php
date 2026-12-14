@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\IncidentReportExplanationStore;
 use App\Support\IncidentReportOrderStore;
 use PDO;
 
@@ -246,6 +247,7 @@ SELECT
     ir.incident_date,
     ir.incident_time,
     ir.issue_type,
+    ir.subject,
     ir.description,
     ir.reported_by,
     ir.done_by,
@@ -319,6 +321,7 @@ SQL);
         );
         // Case 189: an incident report can hold several parts of one order ref #.
         $row['items'] = (new IncidentReportOrderStore($this->db))->itemsForReports($mainId, [$reportId])[$reportId] ?? [];
+        $row['explanations'] = (new IncidentReportExplanationStore($this->db))->forReports($mainId, [$reportId])[$reportId] ?? [];
 
         return $row;
     }
@@ -408,6 +411,7 @@ SELECT
     ir.report_date,
     ir.report_time,
     ir.issue_type,
+    ir.subject,
     ir.description,
     ir.reported_by,
     ir.related_transactions,
@@ -453,6 +457,7 @@ SQL);
                 'report_date' => (string) ($row['report_date'] ?? ''),
                 'report_time' => (string) ($row['report_time'] ?? ''),
                 'issue_type' => (string) ($row['issue_type'] ?? 'other'),
+                'subject' => (string) ($row['subject'] ?? ''),
                 'description' => (string) ($row['description'] ?? ''),
                 'reported_by' => (string) ($row['reported_by'] ?? ''),
                 'approval_status' => (string) ($row['approval_status'] ?? 'pending'),
