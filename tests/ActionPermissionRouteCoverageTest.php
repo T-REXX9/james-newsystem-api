@@ -35,6 +35,7 @@ $expected = [
     '/api/v1/daily-call-monitoring/incident-reports/{reportId}/order' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-reports/{reportId}/explanations' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-reports/{reportId}/subject' => '$requireActionAuth',
+    '/api/v1/daily-call-monitoring/incident-reports/{reportId}/explanations/{explanationId}' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-attachments/uploads' => '$requireActionAuth',
     '/api/v1/daily-call-monitoring/incident-attachments/uploads/{uploadId}/chunks' => '$requireActionAuth',
     '/api/v1/call-system/auto-reply-settings' => '$requireMasterUser',

@@ -276,14 +276,25 @@ try {
         incident_approval_assert(str_contains($error->getMessage(), 'already been reviewed'), 'reviewed report message cannot be edited');
     }
 
-    $pdo->prepare('UPDATE incident_reports SET created_at = DATE_SUB(created_at, INTERVAL 1 DAY) WHERE main_id = :main_id AND id = :id')
+    $pdo->prepare('UPDATE incident_reports SET created_at = DATE_SUB(created_at, INTERVAL 23 HOUR) WHERE main_id = :main_id AND id = :id')
+        ->execute(['main_id' => $mainId, 'id' => $missingItemId]);
+    $within = $repo->updateIncidentReportMessage($mainId, $missingItemId, 'Changed within 24 hours.', null);
+    incident_approval_assert_eq('Changed within 24 hours.', $within['description'] ?? null, 'staff can still correct the message within 24 hours');
+
+    $pdo->prepare('UPDATE incident_reports SET created_at = DATE_SUB(created_at, INTERVAL 2 HOUR) WHERE main_id = :main_id AND id = :id')
         ->execute(['main_id' => $mainId, 'id' => $missingItemId]);
     try {
-        $repo->updateIncidentReportMessage($mainId, $missingItemId, 'Next-day change.', null);
-        incident_approval_assert(false, 'report message cannot be edited after the filing day');
+        $repo->updateIncidentReportMessage($mainId, $missingItemId, 'After 24 hours.', null);
+        incident_approval_assert(false, 'staff cannot edit the message after 24 hours');
     } catch (RuntimeException $error) {
-        incident_approval_assert(str_contains($error->getMessage(), 'day the incident report was filed'), 'report message cannot be edited after the filing day');
+        incident_approval_assert(str_contains($error->getMessage(), 'within 24 hours'), 'staff cannot edit the message after 24 hours');
     }
+
+    // Owner rule: the Master User can change the entry any time, even after review.
+    $masterLate = $repo->updateIncidentReportMessage($mainId, $missingItemId, 'Master corrected after 24 hours.', null, true);
+    incident_approval_assert_eq('Master corrected after 24 hours.', $masterLate['description'] ?? null, 'Master User can edit after 24 hours');
+    $masterReviewed = $repo->updateIncidentReportMessage($mainId, $approveId, 'Master corrected a reviewed report.', null, true);
+    incident_approval_assert_eq('Master corrected a reviewed report.', $masterReviewed['description'] ?? null, 'Master User can edit a reviewed report');
 
     echo "\nIncident return approval workflow tests: {$passed} passed, {$failed} failed.\n";
 } catch (Throwable $error) {

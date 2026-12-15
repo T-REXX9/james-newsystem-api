@@ -1165,6 +1165,7 @@ function app_router(): Router
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/order', $requireActionAuth([$dailyCallMonitoringController, 'setIncidentReportOrder'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->post('/api/v1/daily-call-monitoring/incident-reports/{reportId}/explanations', $requireActionAuth([$dailyCallMonitoringController, 'addIncidentReportExplanation'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/subject', $requireActionAuth([$dailyCallMonitoringController, 'setIncidentReportSubject'], 'Daily Call Monitoring Dashboard', 'add'));
+    $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/explanations/{explanationId}', $requireActionAuth([$dailyCallMonitoringController, 'updateIncidentReportExplanation'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/{reportId}/message', $requireActionAuth([$dailyCallMonitoringController, 'updateIncidentReportMessage'], 'Daily Call Monitoring Dashboard', 'add'));
     $router->get('/api/v1/daily-call-monitoring/incident-report-unread-summary', $requireBearerAuthWithClaims([$incidentReportReadController, 'summary']));
     $router->patch('/api/v1/daily-call-monitoring/incident-reports/read-all', $requireBearerAuthWithClaims([$incidentReportReadController, 'markAllRead']));

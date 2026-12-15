@@ -25,6 +25,9 @@ final class IncidentReportExplanationStore
 
     private const MAX_ATTACHMENTS = 20;
 
+    /** Owner rule: staff can change what they wrote for 24 hours; the Master User any time. */
+    public const STAFF_EDIT_HOURS = 24;
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -98,6 +101,45 @@ final class IncidentReportExplanationStore
     }
 
     /**
+     * Change the text of one explanation. Staff may only change their own entry
+     * within STAFF_EDIT_HOURS of saving it; the Master User may change any entry.
+     *
+     * @throws InvalidArgumentException blank text
+     * @throws \RuntimeException entry missing (code 404) or not editable (code 403)
+     */
+    public function update(int $mainId, string $reportId, int $explanationId, int $userId, bool $isMaster, string $explanation): void
+    {
+        $explanation = trim($explanation);
+        if ($explanation === '') {
+            throw new InvalidArgumentException('Explain the incident before saving.');
+        }
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT created_by_user_id, (created_at >= NOW() - INTERVAL ' . self::STAFF_EDIT_HOURS . ' HOUR) AS within_edit_window
+             FROM incident_report_explanations
+             WHERE main_id = :main_id AND incident_report_id = :report_id AND id = :id
+             LIMIT 1'
+        );
+        $stmt->execute(['main_id' => $mainId, 'report_id' => $reportId, 'id' => $explanationId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            throw new \RuntimeException('Explanation not found', 404);
+        }
+        if (!$isMaster) {
+            $authorId = $row['created_by_user_id'] === null ? null : (int) $row['created_by_user_id'];
+            if ($authorId !== null && $authorId !== $userId) {
+                throw new \RuntimeException('Only the staff member who wrote this explanation, or the Master User, can change it', 403);
+            }
+            if ((int) ($row['within_edit_window'] ?? 0) !== 1) {
+                throw new \RuntimeException('Explanations can only be changed within ' . self::STAFF_EDIT_HOURS . ' hours. Ask the Master User to change it', 403);
+            }
+        }
+        $this->db->pdo()->prepare(
+            'UPDATE incident_report_explanations SET explanation = :explanation
+             WHERE main_id = :main_id AND incident_report_id = :report_id AND id = :id'
+        )->execute(['explanation' => $explanation, 'main_id' => $mainId, 'report_id' => $reportId, 'id' => $explanationId]);
+    }
+
+    /**
      * Added explanations per incident report, oldest first.
      *
      * @param array<int, string> $reportIds
@@ -113,7 +155,8 @@ final class IncidentReportExplanationStore
         foreach (array_chunk($reportIds, 500) as $chunk) {
             $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
             $stmt = $this->db->pdo()->prepare(
-                "SELECT id, incident_report_id, explanation, attachments, created_by_name, created_at
+                "SELECT id, incident_report_id, explanation, attachments, created_by_user_id, created_by_name, created_at,
+                        (created_at >= NOW() - INTERVAL " . self::STAFF_EDIT_HOURS . " HOUR) AS within_edit_window
                  FROM incident_report_explanations
                  WHERE main_id = ? AND incident_report_id IN ({$placeholders})
                  ORDER BY id ASC"
@@ -125,8 +168,10 @@ final class IncidentReportExplanationStore
                     'id' => (int) $row['id'],
                     'explanation' => (string) $row['explanation'],
                     'attachments' => is_array($attachments) ? array_values(array_map('strval', $attachments)) : [],
+                    'created_by_user_id' => $row['created_by_user_id'] === null ? null : (int) $row['created_by_user_id'],
                     'created_by_name' => (string) $row['created_by_name'],
                     'created_at' => (string) $row['created_at'],
+                    'within_edit_window' => (int) ($row['within_edit_window'] ?? 0) === 1,
                 ];
             }
         }

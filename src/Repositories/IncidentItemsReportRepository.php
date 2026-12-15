@@ -258,6 +258,7 @@ SELECT
     ir.approval_date,
     ir.decision_note,
     ir.notes,
+    (ir.approval_status = 'pending' AND ir.created_at >= NOW() - INTERVAL 24 HOUR) AS message_editable,
     iri.product_id,
     iri.item_code,
     iri.part_no,
@@ -322,6 +323,8 @@ SQL);
         // Case 189: an incident report can hold several parts of one order ref #.
         $row['items'] = (new IncidentReportOrderStore($this->db))->itemsForReports($mainId, [$reportId])[$reportId] ?? [];
         $row['explanations'] = (new IncidentReportExplanationStore($this->db))->forReports($mainId, [$reportId])[$reportId] ?? [];
+        // Staff may correct the original explanation for 24 hours (Master User any time).
+        $row['message_editable'] = (int) ($row['message_editable'] ?? 0) === 1;
 
         return $row;
     }

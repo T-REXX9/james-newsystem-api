@@ -2499,7 +2499,7 @@ SELECT
     ir.approval_date,
     ir.decision_note,
     ir.notes,
-    (ir.approval_status = 'pending' AND DATE(ir.created_at) = CURDATE()) AS message_editable,
+    (ir.approval_status = 'pending' AND ir.created_at >= NOW() - INTERVAL 24 HOUR) AS message_editable,
     iri.product_id,
     iri.item_code,
     iri.part_no,
@@ -2759,14 +2759,15 @@ SQL);
     }
 
     /**
-     * Same-day correction of an incident report's message. Checked against the
-     * database date so it agrees with message_editable on the report.
+     * Correction of an incident report's original explanation. Staff: while the
+     * report is pending and within 24 hours of filing (database clock, so it
+     * agrees with message_editable). The Master User may change it any time.
      */
-    public function updateIncidentReportMessage(int $mainId, string $reportId, string $description, ?string $notes): array
+    public function updateIncidentReportMessage(int $mainId, string $reportId, string $description, ?string $notes, bool $isMaster = false): array
     {
         $pdo = $this->db->pdo();
         $stmt = $pdo->prepare(
-            'SELECT approval_status, DATE(created_at) = CURDATE() AS filed_today
+            'SELECT approval_status, created_at >= NOW() - INTERVAL 24 HOUR AS within_edit_window
              FROM incident_reports WHERE main_id = :main_id AND id = :id LIMIT 1'
         );
         $stmt->execute(['main_id' => $mainId, 'id' => $reportId]);
@@ -2774,11 +2775,11 @@ SQL);
         if ($report === false) {
             throw new \RuntimeException('Incident report not found');
         }
-        if (strtolower((string) ($report['approval_status'] ?? 'pending')) !== 'pending') {
-            throw new \RuntimeException('This incident report has already been reviewed and can no longer be edited');
+        if (!$isMaster && strtolower((string) ($report['approval_status'] ?? 'pending')) !== 'pending') {
+            throw new \RuntimeException('This incident report has already been reviewed. Ask the Master User to change it');
         }
-        if ((int) ($report['filed_today'] ?? 0) !== 1) {
-            throw new \RuntimeException('The message can only be edited on the day the incident report was filed');
+        if (!$isMaster && (int) ($report['within_edit_window'] ?? 0) !== 1) {
+            throw new \RuntimeException('The explanation can only be changed within 24 hours of filing. Ask the Master User to change it');
         }
 
         $update = $pdo->prepare(
@@ -2848,6 +2849,25 @@ SQL);
     }
 
     /** @return array{approval_status:string, subject:string} */
+    /** Case 189: change one added explanation (staff: own entry within 24 hours; Master User: any). */
+    public function updateIncidentReportExplanation(
+        int $mainId,
+        int $userId,
+        bool $isMaster,
+        string $reportId,
+        int $explanationId,
+        string $explanation
+    ): array {
+        $this->incidentReportStatus($mainId, $reportId);
+        $this->incidentExplanations()->update($mainId, $reportId, $explanationId, $userId, $isMaster, $explanation);
+
+        $updated = $this->getIncidentReportById($mainId, $reportId);
+        if ($updated === null) {
+            throw new \RuntimeException('Failed to load updated incident report');
+        }
+        return $updated;
+    }
+
     private function incidentReportStatus(int $mainId, string $reportId): array
     {
         $stmt = $this->db->pdo()->prepare(
@@ -4303,7 +4323,7 @@ SELECT
     ir.approval_date,
     ir.decision_note,
     ir.notes,
-    (ir.approval_status = 'pending' AND DATE(ir.created_at) = CURDATE()) AS message_editable,
+    (ir.approval_status = 'pending' AND ir.created_at >= NOW() - INTERVAL 24 HOUR) AS message_editable,
     iri.product_id,
     iri.item_code,
     iri.part_no,

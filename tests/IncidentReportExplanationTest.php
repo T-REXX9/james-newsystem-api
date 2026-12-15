@@ -153,6 +153,49 @@ try {
     $old = $controller->setIncidentReportSubject(['reportId' => $oldId], [], $writeBody(['subject' => 'factory_defect']));
     explanation_assert(($old['subject'] ?? '') === 'factory_defect', 'an older report with no subject can get one after review');
 
+    // Owner rule (2026-12-15): staff change their own explanation within 24 hours; Master User any time.
+    $editTarget = $explanations[1];
+    $edited = $controller->updateIncidentReportExplanation(
+        ['reportId' => $pendingId, 'explanationId' => $editTarget['id']], [],
+        $writeBody(['explanation' => 'Bench check: nozzle body cracked near the seat.'])
+    );
+    explanation_assert(($edited['explanations'][1]['explanation'] ?? '') === 'Bench check: nozzle body cracked near the seat.', 'staff can edit their own explanation within 24 hours');
+    explanation_assert(($edited['explanations'][1]['within_edit_window'] ?? null) === true, 'a fresh explanation is inside the edit window');
+    explanation_assert(($edited['explanations'][1]['created_by_user_id'] ?? null) === 501, 'the author of each explanation is returned');
+
+    $otherStaff = static fn (array $extra): array => $writeBody($extra + [
+        '__auth_claims' => ['sub' => 502, 'main_userid' => $mainId, 'user_type' => '2'],
+    ]);
+    try {
+        $controller->updateIncidentReportExplanation(['reportId' => $pendingId, 'explanationId' => $editTarget['id']], [], $otherStaff(['explanation' => 'Not mine.']));
+        explanation_assert(false, 'staff cannot edit another staff member\'s explanation');
+    } catch (HttpException $error) {
+        explanation_assert($error->statusCode() === 403, 'staff cannot edit another staff member\'s explanation');
+    }
+
+    $pdo->prepare('UPDATE incident_report_explanations SET created_at = NOW() - INTERVAL 25 HOUR WHERE main_id = :main_id AND id = :id')
+        ->execute(['main_id' => $mainId, 'id' => $editTarget['id']]);
+    try {
+        $controller->updateIncidentReportExplanation(['reportId' => $pendingId, 'explanationId' => $editTarget['id']], [], $writeBody(['explanation' => 'Too late.']));
+        explanation_assert(false, 'staff cannot edit their explanation after 24 hours');
+    } catch (HttpException $error) {
+        explanation_assert($error->statusCode() === 403 && str_contains($error->getMessage(), '24 hours'), 'staff cannot edit their explanation after 24 hours');
+    }
+
+    $master = static fn (array $extra): array => $writeBody($extra + [
+        '__auth_claims' => ['sub' => 1, 'main_userid' => $mainId, 'user_type' => '1'],
+    ]);
+    $byMaster = $controller->updateIncidentReportExplanation(['reportId' => $pendingId, 'explanationId' => $editTarget['id']], [], $master(['explanation' => 'Master corrected this entry.']));
+    explanation_assert(($byMaster['explanations'][1]['explanation'] ?? '') === 'Master corrected this entry.', 'Master User can edit any explanation after 24 hours');
+    explanation_assert(($byMaster['explanations'][1]['within_edit_window'] ?? null) === false, 'an old explanation is outside the staff edit window');
+
+    try {
+        $controller->updateIncidentReportExplanation(['reportId' => $pendingId, 'explanationId' => 999999999], [], $master(['explanation' => 'Missing.']));
+        explanation_assert(false, 'editing a missing explanation is a 404');
+    } catch (HttpException $error) {
+        explanation_assert($error->statusCode() === 404, 'editing a missing explanation is a 404');
+    }
+
     echo "\nIncident report explanation tests: {$passed} passed, {$failed} failed.\n";
 } catch (Throwable $error) {
     $failed++;

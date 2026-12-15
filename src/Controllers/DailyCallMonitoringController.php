@@ -525,8 +525,10 @@ final class DailyCallMonitoringController
         }
         $notes = isset($body['notes']) ? trim((string) $body['notes']) : null;
 
+        // Owner rule: staff can correct it within 24 hours; the Master User any time.
+        $isMaster = (string) ($claims['user_type'] ?? '') === '1';
         try {
-            return $this->repo->updateIncidentReportMessage($mainId, $reportId, $description, $notes);
+            return $this->repo->updateIncidentReportMessage($mainId, $reportId, $description, $notes, $isMaster);
         } catch (\RuntimeException $error) {
             throw new HttpException(409, $error->getMessage());
         }
@@ -551,6 +553,33 @@ final class DailyCallMonitoringController
             throw new HttpException(422, $error->getMessage());
         } catch (\RuntimeException $error) {
             throw new HttpException(404, $error->getMessage());
+        }
+    }
+
+    /** Case 189: change an added explanation (staff: own entry within 24 hours; Master User: any). */
+    public function updateIncidentReportExplanation(array $params = [], array $query = [], array $body = []): array
+    {
+        [$mainId, $userId, $reportId] = $this->incidentWriteScope($params, $body);
+        $explanationId = (int) ($params['explanationId'] ?? 0);
+        if ($explanationId <= 0) {
+            throw new HttpException(422, 'explanationId is required');
+        }
+        $explanation = trim((string) ($body['explanation'] ?? ''));
+        if ($explanation === '') {
+            throw new HttpException(422, 'Explain the incident before saving.');
+        }
+        if (strlen($explanation) > 10000) {
+            throw new HttpException(422, 'The explanation cannot exceed 10000 characters.');
+        }
+        $claims = (array) ($body['__auth_claims'] ?? []);
+        $isMaster = (string) ($claims['user_type'] ?? '') === '1';
+
+        try {
+            return $this->repo->updateIncidentReportExplanation($mainId, $userId, $isMaster, $reportId, $explanationId, $explanation);
+        } catch (InvalidArgumentException $error) {
+            throw new HttpException(422, $error->getMessage());
+        } catch (\RuntimeException $error) {
+            throw new HttpException($error->getCode() === 403 ? 403 : 404, $error->getMessage());
         }
     }
 
