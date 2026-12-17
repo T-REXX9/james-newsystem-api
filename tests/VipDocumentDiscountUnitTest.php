@@ -44,5 +44,18 @@ $run('regular customers keep the undiscounted total', static function (): void {
     }
 });
 
+$run('back-dated sales before 2026 get no discount (case 195)', static function (): void {
+    foreach (['2025-12-31', '2025-06-15 10:00:00', '2019-01-01'] as $date) {
+        if (VipDocumentDiscount::appliesOnSalesDate($date)) {
+            throw new RuntimeException("{$date} should not get a discount");
+        }
+    }
+    foreach (['2026-01-01', '2026-12-17', '2027-02-01 08:00:00'] as $date) {
+        if (!VipDocumentDiscount::appliesOnSalesDate($date)) {
+            throw new RuntimeException("{$date} should get a discount");
+        }
+    }
+});
+
 echo "\nVipDocumentDiscount: {$passed} passed, {$failed} failed\n";
 exit($failed === 0 ? 0 : 1);

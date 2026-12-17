@@ -474,6 +474,9 @@ SQL);
         string $excludedType = '',
         string $excludedRefno = ''
     ): void {
+        if (!VipDocumentDiscount::appliesOnSalesDate($salesDate)) {
+            $applied = false;
+        }
         $isRedeemableDocument = in_array($documentType, ['order_slip', 'invoice'], true);
         if (!$applied || strtolower($tier) !== 'silver' || !$isRedeemableDocument) {
             $this->write(
