@@ -1769,8 +1769,13 @@ SQL;
         };
         if ($vipDocumentType !== '') {
             $vip = (new VipDocumentDiscountRepository($this->db))->get($vipDocumentType, $documentRefno);
-            if ($vip !== null && (int) ($vip['vip_applied'] ?? 0) > 0) {
-                $amount = VipDocumentDiscount::billedAmount($amount, (float) ($vip['vip_discount_amount'] ?? 0));
+            if ($vip !== null) {
+                // VIP first, then the case 195 referral discount on the balance.
+                $discount = ((int) ($vip['vip_applied'] ?? 0) > 0 ? (float) ($vip['vip_discount_amount'] ?? 0) : 0.0)
+                    + (float) ($vip['referral_discount_amount'] ?? 0);
+                if ($discount > 0) {
+                    $amount = VipDocumentDiscount::billedAmount($amount, $discount);
+                }
             }
         }
         if ($amount <= 0) {

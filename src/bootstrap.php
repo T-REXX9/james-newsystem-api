@@ -69,6 +69,7 @@ use App\Controllers\PromotionController;
 use App\Controllers\LoyaltyDiscountController;
 use App\Controllers\ProfitProtectionController;
 use App\Controllers\VipTierSettingsController;
+use App\Controllers\ReferralDiscountController;
 use App\Controllers\DailyCallTargetController;
 use App\Controllers\DailyCallListNoteController;
 use App\Controllers\DailyCallScriptController;
@@ -194,6 +195,7 @@ require __DIR__ . '/Repositories/PromotionPostingRepository.php';
 require __DIR__ . '/Repositories/LoyaltyDiscountRepository.php';
 require __DIR__ . '/Repositories/ProfitProtectionRepository.php';
 require __DIR__ . '/Repositories/VipTierSettingsRepository.php';
+require __DIR__ . '/Repositories/ReferralDiscountRepository.php';
 require __DIR__ . '/Repositories/VipDocumentDiscountRepository.php';
 require __DIR__ . '/Repositories/RolePermissionRepository.php';
 require __DIR__ . '/Repositories/CustomerDuplicateRequestRepository.php';
@@ -269,6 +271,7 @@ require __DIR__ . '/Controllers/PromotionController.php';
 require __DIR__ . '/Controllers/LoyaltyDiscountController.php';
 require __DIR__ . '/Controllers/ProfitProtectionController.php';
 require __DIR__ . '/Controllers/VipTierSettingsController.php';
+require __DIR__ . '/Controllers/ReferralDiscountController.php';
 require __DIR__ . '/Controllers/DailyCallTargetController.php';
 require __DIR__ . '/Controllers/DailyCallListNoteController.php';
 require __DIR__ . '/Controllers/DailyCallScriptController.php';
@@ -461,6 +464,7 @@ function app_router(): Router
     $loyaltyDiscountController = new LoyaltyDiscountController(new App\Repositories\LoyaltyDiscountRepository($db), $mergeRedirects);
     $profitProtectionController = new ProfitProtectionController(new App\Repositories\ProfitProtectionRepository($db));
     $vipTierSettingsController = new VipTierSettingsController(new App\Repositories\VipTierSettingsRepository($db));
+    $referralDiscountController = new ReferralDiscountController(new App\Repositories\ReferralDiscountRepository($db));
     $dailyCallTargetController = new DailyCallTargetController(new App\Repositories\DailyCallTargetRepository($db));
     $dailyCallListNoteController = new DailyCallListNoteController(new App\Repositories\DailyCallListNoteRepository($db));
     $dailyCallScriptController = new DailyCallScriptController(new App\Repositories\DailyCallScriptRepository($db));
@@ -1582,6 +1586,12 @@ function app_router(): Router
     // VIP Tier Settings
     $router->get('/api/v1/vip-tier-settings', $requireBearerAuthWithClaims([$vipTierSettingsController, 'index']));
     $router->patch('/api/v1/vip-tier-settings', $requireMasterUser([$vipTierSettingsController, 'update']));
+    // Case 195: referral discount (owner settings + referrals noted on the Sales Inquiry).
+    $router->get('/api/v1/referral-discount/settings', $requireViewAuth([$referralDiscountController, 'settings'], 'Sales Inquiry'));
+    $router->patch('/api/v1/referral-discount/settings', $requireMasterUser([$referralDiscountController, 'updateSettings']));
+    $router->get('/api/v1/customer-referrals', $requireViewAuth([$referralDiscountController, 'listReferrals'], 'Sales Inquiry'));
+    $router->post('/api/v1/customer-referrals', $requireActionAuth([$referralDiscountController, 'addReferral'], 'Sales Inquiry', 'add'));
+    $router->delete('/api/v1/customer-referrals/{referralId}', $requireActionAuth([$referralDiscountController, 'deleteReferral'], 'Sales Inquiry', 'edit'));
     // Daily Call Monitoring company target
     $router->get('/api/v1/daily-call-monitoring/monthly-target', $requireBearerAuthWithClaims([$dailyCallTargetController, 'index']));
     $router->patch('/api/v1/daily-call-monitoring/monthly-target', $requireMasterUser([$dailyCallTargetController, 'update']));

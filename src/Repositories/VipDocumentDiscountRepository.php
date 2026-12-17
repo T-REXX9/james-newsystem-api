@@ -54,6 +54,10 @@ final class VipDocumentDiscountRepository
                     ldiscount_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
                     ltotal_to_pay DECIMAL(15,2) NOT NULL DEFAULT 0,
                     ldisabled TINYINT NOT NULL DEFAULT 0,
+                    lreferral_id INT NULL,
+                    lreferral_name VARCHAR(80) NULL,
+                    lreferral_percentage DECIMAL(10,2) NOT NULL DEFAULT 0,
+                    lreferral_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
                     UNIQUE KEY uniq_vip_doc (ldocument_type, ldocument_refno)
                 )'
             );
@@ -62,37 +66,65 @@ final class VipDocumentDiscountRepository
         }
     }
 
-    private static bool $disabledColumnReady = false;
+    private static bool $extraColumnsReady = false;
 
-    /** Migration 101 adds ldisabled; add it here too for databases that skipped it. */
+    /** Columns added by migrations 101 (ldisabled) and 102 (referral); added here if a database skipped them. */
+    private const EXTRA_COLUMNS = [
+        'ldisabled' => 'TINYINT NOT NULL DEFAULT 0',
+        'lreferral_id' => 'INT NULL',
+        'lreferral_name' => 'VARCHAR(80) NULL',
+        'lreferral_percentage' => 'DECIMAL(10,2) NOT NULL DEFAULT 0',
+        'lreferral_amount' => 'DECIMAL(15,2) NOT NULL DEFAULT 0',
+    ];
+
     private function ensureDisabledColumn(): void
     {
-        if (self::$disabledColumnReady) {
+        if (self::$extraColumnsReady) {
             return;
         }
         $pdo = $this->db->pdo();
         if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
-            $columns = $pdo->query('PRAGMA table_info(tblvip_document_discount)')->fetchAll(PDO::FETCH_COLUMN, 1);
-            $hasColumn = in_array('ldisabled', $columns, true);
+            $existing = $pdo->query('PRAGMA table_info(tblvip_document_discount)')->fetchAll(PDO::FETCH_COLUMN, 1);
         } else {
             $check = $pdo->prepare(
-                'SELECT COUNT(*) FROM information_schema.COLUMNS
+                'SELECT COLUMN_NAME FROM information_schema.COLUMNS
                  WHERE TABLE_SCHEMA = DATABASE()
-                   AND TABLE_NAME = \'tblvip_document_discount\'
-                   AND COLUMN_NAME = \'ldisabled\''
+                   AND TABLE_NAME = \'tblvip_document_discount\''
             );
             $check->execute();
-            $hasColumn = (int) $check->fetchColumn() > 0;
+            $existing = $check->fetchAll(PDO::FETCH_COLUMN);
         }
-        if (!$hasColumn) {
+        $missing = array_diff(array_keys(self::EXTRA_COLUMNS), array_map('strval', $existing));
+        if ($missing !== []) {
             if ($pdo->inTransaction()) {
                 throw new \RuntimeException(
                     'VIP document discount storage is out of date; apply the API database migrations before saving sales documents.'
                 );
             }
-            $pdo->exec('ALTER TABLE tblvip_document_discount ADD COLUMN ldisabled TINYINT NOT NULL DEFAULT 0');
+            foreach ($missing as $column) {
+                $pdo->exec('ALTER TABLE tblvip_document_discount ADD COLUMN ' . $column . ' ' . self::EXTRA_COLUMNS[$column]);
+            }
         }
-        self::$disabledColumnReady = true;
+        self::$extraColumnsReady = true;
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function mapRow(array $row): array
+    {
+        $referralId = (int) ($row['lreferral_id'] ?? 0);
+        $referralAmount = (float) ($row['lreferral_amount'] ?? 0);
+        return [
+            'vip_applied' => (int) ($row['lapplied'] ?? 0),
+            'vip_tier' => (string) ($row['ltier'] ?? 'regular'),
+            'vip_percentage' => (float) ($row['lpercentage'] ?? 0),
+            'vip_discount_amount' => (float) ($row['ldiscount_amount'] ?? 0),
+            'total_to_pay' => (float) ($row['ltotal_to_pay'] ?? 0),
+            'vip_disabled' => (int) ($row['ldisabled'] ?? 0),
+            'referral_id' => $referralId > 0 && $referralAmount > 0 ? $referralId : null,
+            'referral_name' => (string) ($row['lreferral_name'] ?? ''),
+            'referral_percentage' => (float) ($row['lreferral_percentage'] ?? 0),
+            'referral_discount_amount' => $referralAmount,
+        ];
     }
 
     /**
@@ -102,14 +134,19 @@ final class VipDocumentDiscountRepository
      *   vip_percentage:float,
      *   vip_discount_amount:float,
      *   total_to_pay:float,
-     *   vip_disabled:int
+     *   vip_disabled:int,
+     *   referral_id:int|null,
+     *   referral_name:string,
+     *   referral_percentage:float,
+     *   referral_discount_amount:float
      * }|null
      */
     public function get(string $documentType, string $documentRefno): ?array
     {
         $this->ensureTable();
         $stmt = $this->db->pdo()->prepare(
-            'SELECT lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled
+            'SELECT lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled,
+                    lreferral_id, lreferral_name, lreferral_percentage, lreferral_amount
              FROM tblvip_document_discount
              WHERE ldocument_type = :type AND ldocument_refno = :refno
              LIMIT 1'
@@ -123,19 +160,12 @@ final class VipDocumentDiscountRepository
             return null;
         }
 
-        return [
-            'vip_applied' => (int) ($row['lapplied'] ?? 0),
-            'vip_tier' => (string) ($row['ltier'] ?? 'regular'),
-            'vip_percentage' => (float) ($row['lpercentage'] ?? 0),
-            'vip_discount_amount' => (float) ($row['ldiscount_amount'] ?? 0),
-            'total_to_pay' => (float) ($row['ltotal_to_pay'] ?? 0),
-            'vip_disabled' => (int) ($row['ldisabled'] ?? 0),
-        ];
+        return self::mapRow($row);
     }
 
     /**
      * @param list<string> $documentRefnos
-     * @return array<string, array{vip_applied:int,vip_tier:string,vip_percentage:float,vip_discount_amount:float,total_to_pay:float,vip_disabled:int}>
+     * @return array<string, array{vip_applied:int,vip_tier:string,vip_percentage:float,vip_discount_amount:float,total_to_pay:float,vip_disabled:int,referral_id:int|null,referral_name:string,referral_percentage:float,referral_discount_amount:float}>
      */
     public function mapForType(string $documentType, array $documentRefnos): array
     {
@@ -151,7 +181,8 @@ final class VipDocumentDiscountRepository
             $placeholders[] = ':' . $key;
             $params[$key] = $ref;
         }
-        $sql = 'SELECT ldocument_refno, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled
+        $sql = 'SELECT ldocument_refno, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled,
+                       lreferral_id, lreferral_name, lreferral_percentage, lreferral_amount
                 FROM tblvip_document_discount
                 WHERE ldocument_type = :type AND ldocument_refno IN (' . implode(', ', $placeholders) . ')';
         $stmt = $this->db->pdo()->prepare($sql);
@@ -159,14 +190,7 @@ final class VipDocumentDiscountRepository
         $out = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $ref = (string) ($row['ldocument_refno'] ?? '');
-            $out[$ref] = [
-                'vip_applied' => (int) ($row['lapplied'] ?? 0),
-                'vip_tier' => (string) ($row['ltier'] ?? 'regular'),
-                'vip_percentage' => (float) ($row['lpercentage'] ?? 0),
-                'vip_discount_amount' => (float) ($row['ldiscount_amount'] ?? 0),
-                'total_to_pay' => (float) ($row['ltotal_to_pay'] ?? 0),
-                'vip_disabled' => (int) ($row['ldisabled'] ?? 0),
-            ];
+            $out[$ref] = self::mapRow($row);
         }
         return $out;
     }
@@ -185,6 +209,10 @@ final class VipDocumentDiscountRepository
             $row['vip_discount_amount'] = 0.0;
             $row['total_to_pay'] = $grandTotal;
             $row['vip_disabled'] = 0;
+            $row['referral_id'] = null;
+            $row['referral_name'] = '';
+            $row['referral_percentage'] = 0.0;
+            $row['referral_discount_amount'] = 0.0;
             return $row;
         }
 
@@ -211,6 +239,10 @@ final class VipDocumentDiscountRepository
         $disabled = array_key_exists('vip_disabled', $payload)
             ? filter_var($payload['vip_disabled'], FILTER_VALIDATE_BOOL)
             : ((int) ($this->get($documentType, $documentRefno)['vip_disabled'] ?? 0)) > 0;
+        // Case 195: referral_id from the Sales Inquiry toggle; absent keeps the saved referral.
+        $referral = array_key_exists('referral_id', $payload)
+            ? (((int) $payload['referral_id']) > 0 ? ['id' => (int) $payload['referral_id']] : null)
+            : self::referralOf($this->get($documentType, $documentRefno));
         $this->writeWithSilverRedemptionGuard(
             $mainId,
             $documentType,
@@ -223,8 +255,22 @@ final class VipDocumentDiscountRepository
             $applied,
             '',
             '',
-            $disabled
+            $disabled,
+            $referral
         );
+    }
+
+    /** @return array{id:int,name:string,percentage:float}|null */
+    private static function referralOf(?array $row): ?array
+    {
+        if ($row === null || ($row['referral_id'] ?? null) === null) {
+            return null;
+        }
+        return [
+            'id' => (int) $row['referral_id'],
+            'name' => (string) $row['referral_name'],
+            'percentage' => (float) $row['referral_percentage'],
+        ];
     }
 
     public function copyTo(
@@ -256,7 +302,8 @@ final class VipDocumentDiscountRepository
             ((int) $source['vip_applied']) > 0,
             $sourceType,
             $sourceRefno,
-            ((int) ($source['vip_disabled'] ?? 0)) > 0
+            ((int) ($source['vip_disabled'] ?? 0)) > 0,
+            self::referralOf($source)
         );
     }
 
@@ -520,9 +567,10 @@ SQL);
         bool $applied,
         string $excludedType = '',
         string $excludedRefno = '',
-        bool $disabled = false
+        bool $disabled = false,
+        ?array $referral = null
     ): void {
-        // Case 195: staff switched the VIP discount off on this Sales Order.
+        // Case 195: staff switched the VIP discount off on the Sales Inquiry.
         if ($disabled) {
             $applied = false;
         }
@@ -535,7 +583,10 @@ SQL);
                 $contactId,
                 $salesDate,
                 VipDocumentDiscount::compute($grandTotal, $tier, $percentage, $applied),
-                $disabled
+                $disabled,
+                $referral,
+                $excludedType,
+                $excludedRefno
             );
             return;
         }
@@ -574,7 +625,7 @@ SQL);
                 true
             );
             $computed = VipDocumentDiscount::compute($grandTotal, $tier, $percentage, !$redeemed);
-            $this->write($mainId, $documentType, $documentRefno, $contactId, $salesDate, $computed, $disabled);
+            $this->write($mainId, $documentType, $documentRefno, $contactId, $salesDate, $computed, $disabled, $referral, $excludedType, $excludedRefno);
 
             if ($ownsTransaction) {
                 $pdo->commit();
@@ -597,9 +648,20 @@ SQL);
         string $contactId,
         string $salesDate,
         array $computed,
-        bool $disabled = false
+        bool $disabled = false,
+        ?array $referral = null,
+        string $sourceType = '',
+        string $sourceRefno = ''
     ): void {
         $this->ensureTable();
+        $referral = $this->resolveReferral($mainId, $documentType, $documentRefno, $contactId, $referral, $sourceType, $sourceRefno);
+        $referralAmount = 0.0;
+        if ($referral !== null) {
+            // Applied to the balance after the VIP discount (owner's rule).
+            $base = max(0.0, $computed['total_to_pay']);
+            $referralAmount = round($base * ($referral['percentage'] / 100), 2);
+            $computed['total_to_pay'] = round($base - $referralAmount, 2);
+        }
         $pdo = $this->db->pdo();
         $upsertSql = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
             ? 'ON CONFLICT (ldocument_type, ldocument_refno) DO UPDATE SET
@@ -610,7 +672,11 @@ SQL);
                 lpercentage = excluded.lpercentage,
                 ldiscount_amount = excluded.ldiscount_amount,
                 ltotal_to_pay = excluded.ltotal_to_pay,
-                ldisabled = excluded.ldisabled'
+                ldisabled = excluded.ldisabled,
+                lreferral_id = excluded.lreferral_id,
+                lreferral_name = excluded.lreferral_name,
+                lreferral_percentage = excluded.lreferral_percentage,
+                lreferral_amount = excluded.lreferral_amount'
             : 'ON DUPLICATE KEY UPDATE
                 lcustomerid = VALUES(lcustomerid),
                 lsales_date = VALUES(lsales_date),
@@ -619,12 +685,18 @@ SQL);
                 lpercentage = VALUES(lpercentage),
                 ldiscount_amount = VALUES(ldiscount_amount),
                 ltotal_to_pay = VALUES(ltotal_to_pay),
-                ldisabled = VALUES(ldisabled)';
+                ldisabled = VALUES(ldisabled),
+                lreferral_id = VALUES(lreferral_id),
+                lreferral_name = VALUES(lreferral_name),
+                lreferral_percentage = VALUES(lreferral_percentage),
+                lreferral_amount = VALUES(lreferral_amount)';
         $stmt = $pdo->prepare(
             'INSERT INTO tblvip_document_discount
-                (lmain_id, ldocument_type, ldocument_refno, lcustomerid, lsales_date, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled)
+                (lmain_id, ldocument_type, ldocument_refno, lcustomerid, lsales_date, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled,
+                 lreferral_id, lreferral_name, lreferral_percentage, lreferral_amount)
              VALUES
-                (:main_id, :type, :refno, :customer_id, :sales_date, :applied, :tier, :percentage, :discount_amount, :total_to_pay, :disabled)
+                (:main_id, :type, :refno, :customer_id, :sales_date, :applied, :tier, :percentage, :discount_amount, :total_to_pay, :disabled,
+                 :referral_id, :referral_name, :referral_percentage, :referral_amount)
              ' . $upsertSql
         );
         $stmt->execute([
@@ -639,6 +711,49 @@ SQL);
             'discount_amount' => $computed['discount_amount'],
             'total_to_pay' => $computed['total_to_pay'],
             'disabled' => $disabled ? 1 : 0,
+            'referral_id' => $referral['id'] ?? null,
+            'referral_name' => $referral['name'] ?? null,
+            'referral_percentage' => $referral['percentage'] ?? 0,
+            'referral_amount' => $referralAmount,
         ]);
+    }
+
+    /**
+     * Case 195: keep a referral only if it is this customer's and not used by another
+     * active document. A referral new to this document must also be available today.
+     *
+     * @param array{id:int,name?:string,percentage?:float}|null $referral
+     * @return array{id:int,name:string,percentage:float}|null
+     */
+    private function resolveReferral(
+        int $mainId,
+        string $documentType,
+        string $documentRefno,
+        string $contactId,
+        ?array $referral,
+        string $sourceType,
+        string $sourceRefno
+    ): ?array {
+        if ($referral === null || (int) ($referral['id'] ?? 0) <= 0) {
+            return null;
+        }
+        $referralId = (int) $referral['id'];
+        $referrals = new ReferralDiscountRepository($this->db);
+        $ignored = array_merge(
+            [[$documentType, $documentRefno], [$sourceType, $sourceRefno]],
+            $referrals->dealDocuments($mainId, $documentType, $documentRefno),
+            $referrals->dealDocuments($mainId, $sourceType, $sourceRefno)
+        );
+        if (isset($referral['percentage']) && (float) $referral['percentage'] > 0) {
+            // Already on this document or carried from its source document.
+            return $referrals->stillUsableBy($mainId, $contactId, $referralId, $ignored)
+                ? ['id' => $referralId, 'name' => (string) ($referral['name'] ?? ''), 'percentage' => (float) $referral['percentage']]
+                : null;
+        }
+        $saved = self::referralOf($this->get($documentType, $documentRefno));
+        if ($saved !== null && $saved['id'] === $referralId) {
+            return $referrals->stillUsableBy($mainId, $contactId, $referralId, $ignored) ? $saved : null;
+        }
+        return $referrals->offerFor($mainId, $contactId, $referralId, $ignored);
     }
 }

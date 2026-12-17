@@ -591,7 +591,7 @@ SQL;
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Inquiry', 'Create', $inquiryRefno);
             $pdo->commit();
             $created = $this->getInquiry($mainId, $inquiryRefno) ?? [];
-            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $created, self::vipDisabledFromPayload($payload));
+            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $created, self::discountTogglesFromPayload($payload));
             return $this->getInquiry($mainId, $inquiryRefno) ?? $created;
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -669,7 +669,7 @@ SQL;
                 'contact_id' => $customerId,
                 'sales_date' => $salesDate,
                 'grand_total' => $replacementTotal,
-            ], self::vipDisabledFromPayload($payload));
+            ], self::discountTogglesFromPayload($payload));
             $sourceTotalStmt = $pdo->prepare('SELECT COALESCE(SUM(COALESCE(lqty, 0) * COALESCE(lprice, 0)), 0) FROM tblinquiry_item WHERE linq_refno = :source_ref');
             $sourceTotalStmt->execute(['source_ref' => $sourceRefno]);
             $sourceTotal = (float) $sourceTotalStmt->fetchColumn();
@@ -846,9 +846,9 @@ SQL;
 
         $updated = $this->getInquiry($mainId, $inquiryRefno);
         if ($updated !== null) {
-            $vipDisabled = self::vipDisabledFromPayload($payload);
-            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated, $vipDisabled);
-            if ($vipDisabled !== null) {
+            $toggles = self::discountTogglesFromPayload($payload);
+            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated, $toggles);
+            if ($toggles !== []) {
                 $this->syncVipToLinkedSalesOrder($mainId, $inquiryRefno, $updated);
             }
             $updated = $this->getInquiry($mainId, $inquiryRefno) ?? $updated;
@@ -856,12 +856,23 @@ SQL;
         return $updated;
     }
 
-    /** Case 195: the Sales Inquiry VIP on/off toggle; null keeps the saved choice. */
-    private static function vipDisabledFromPayload(array $payload): ?bool
+    /**
+     * Case 195: the Sales Inquiry VIP on/off toggle and referral discount toggle.
+     * A missing key keeps the saved choice.
+     *
+     * @return array{vip_disabled?:bool,referral_id?:int|null}
+     */
+    private static function discountTogglesFromPayload(array $payload): array
     {
-        return array_key_exists('vip_disabled', $payload)
-            ? filter_var($payload['vip_disabled'], FILTER_VALIDATE_BOOL)
-            : null;
+        $toggles = [];
+        if (array_key_exists('vip_disabled', $payload)) {
+            $toggles['vip_disabled'] = filter_var($payload['vip_disabled'], FILTER_VALIDATE_BOOL);
+        }
+        if (array_key_exists('referral_id', $payload)) {
+            $referralId = (int) $payload['referral_id'];
+            $toggles['referral_id'] = $referralId > 0 ? $referralId : null;
+        }
+        return $toggles;
     }
 
     /**
@@ -891,13 +902,10 @@ SQL;
     }
 
     /** Recalculate from posted sales before saving, ignoring client VIP fields except vip_disabled. */
-    private function persistResolvedVipForInquiry(int $mainId, string $inquiryRefno, array $record, ?bool $vipDisabled = null): void
+    private function persistResolvedVipForInquiry(int $mainId, string $inquiryRefno, array $record, array $toggles = []): void
     {
         $record['contact_id'] = (string) ($record['contact_id'] ?? $record['customer_id'] ?? '');
-        $payload = $this->resolveVipPayloadForInquiry($mainId, $inquiryRefno, $record);
-        if ($vipDisabled !== null) {
-            $payload['vip_disabled'] = $vipDisabled;
-        }
+        $payload = array_merge($this->resolveVipPayloadForInquiry($mainId, $inquiryRefno, $record), $toggles);
         (new VipDocumentDiscountRepository($this->db))->upsertFromPayload(
             $mainId,
             'sales_inquiry',
@@ -922,6 +930,11 @@ SQL;
             $row['vip_percentage'] = 0.0;
             $row['vip_discount_amount'] = 0.0;
             $row['total_to_pay'] = $grandTotal;
+            $row['vip_disabled'] = 0;
+            $row['referral_id'] = null;
+            $row['referral_name'] = '';
+            $row['referral_percentage'] = 0.0;
+            $row['referral_discount_amount'] = 0.0;
             return $row;
         }
         return array_merge($row, $vip);

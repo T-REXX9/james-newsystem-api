@@ -43,7 +43,7 @@ final class PostedSalesDocumentSql
     ): string {
         $invoiceVipDeduction = $beforeVipDiscount
             ? '0'
-            : 'CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END';
+            : '(CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END + COALESCE(vip.lreferral_amount, 0))';
         $invoicePosted = self::invoiceIsPosted('l') . ' AND ' . AccountingReadGuard::document('invoice', 'l');
         $receiptPosted = self::deliveryReceiptIsPosted('l') . ' AND ' . AccountingReadGuard::document('order_slip', 'l');
 
@@ -68,7 +68,7 @@ WHERE l.lmain_id = :purchase_invoice_main_id
   AND {$invoicePosted}
   AND COALESCE(l.lcustomerid, '') <> ''
   AND ({$invoiceFilter})
-GROUP BY l.lrefno, l.lcustomerid, l.ldate, vip.lapplied, vip.ldiscount_amount
+GROUP BY l.lrefno, l.lcustomerid, l.ldate, vip.lapplied, vip.ldiscount_amount, vip.lreferral_amount
 
 UNION ALL
 
@@ -136,7 +136,7 @@ posted_sales_current_month_documents AS (
             GREATEST(
                 SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
                     * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END)
-                - CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END,
+                - (CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END + COALESCE(vip.lreferral_amount, 0)),
                 0
             ) AS amount
         FROM tblinvoice_list l
@@ -150,7 +150,7 @@ posted_sales_current_month_documents AS (
           AND l.ldate >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
           AND l.ldate < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
           AND COALESCE(l.lcustomerid, '') <> ''
-        GROUP BY l.lrefno, l.lcustomerid, l.lcustomer_name, DATE(l.ldate), vip.lapplied, vip.ldiscount_amount
+        GROUP BY l.lrefno, l.lcustomerid, l.lcustomer_name, DATE(l.ldate), vip.lapplied, vip.ldiscount_amount, vip.lreferral_amount
     ) invoice_sales
     GROUP BY invoice_sales.customer_id, invoice_sales.customer_name, invoice_sales.sale_date
 
@@ -212,7 +212,7 @@ posted_sales_current_month_blank_customer AS (
                 GREATEST(
                     SUM(COALESCE(i.lqty, 0) * COALESCE(i.lprice, 0)
                         * CASE WHEN LOWER(COALESCE(l.ltax_type, '')) = 'exclusive' THEN 1.12 ELSE 1 END)
-                    - CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END,
+                    - (CASE WHEN COALESCE(vip.lapplied, 0) = 1 THEN COALESCE(vip.ldiscount_amount, 0) ELSE 0 END + COALESCE(vip.lreferral_amount, 0)),
                     0
                 ) AS amount
             FROM tblinvoice_list l
@@ -226,7 +226,7 @@ posted_sales_current_month_blank_customer AS (
               AND l.ldate >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
               AND l.ldate < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
               AND COALESCE(l.lcustomerid, '') = ''
-            GROUP BY l.lrefno, vip.lapplied, vip.ldiscount_amount
+            GROUP BY l.lrefno, vip.lapplied, vip.ldiscount_amount, vip.lreferral_amount
         ) invoice_sales
 
         UNION ALL

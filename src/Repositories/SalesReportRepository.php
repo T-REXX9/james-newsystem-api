@@ -402,7 +402,9 @@ SQL,
             $vipDiscountAmount = $vipDiscount !== null && (int) ($vipDiscount['vip_applied'] ?? 0) === 1
                 ? (float) ($vipDiscount['vip_discount_amount'] ?? 0)
                 : 0.0;
-            $invoiceAmount = VipDocumentDiscount::billedAmount($grossInvoiceAmount, $vipDiscountAmount);
+            // Case 195: the referral discount also lowers the billed invoice amount.
+            $referralDiscountAmount = (float) ($vipDiscount['referral_discount_amount'] ?? 0);
+            $invoiceAmount = VipDocumentDiscount::billedAmount($grossInvoiceAmount, $vipDiscountAmount + $referralDiscountAmount);
 
             $vatType = null;
             $tax = strtolower((string) ($doc['ltax_type'] ?? ''));

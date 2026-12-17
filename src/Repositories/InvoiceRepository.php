@@ -888,22 +888,30 @@ SQL);
             ? round($subtotal * 1.12, 2)
             : $subtotal;
         $vip = (new VipDocumentDiscountRepository($this->db))->get('invoice', $invoiceRefno);
-        if ($vip !== null && $vip['vip_applied'] > 0) {
+        $hasReferral = $vip !== null && $vip['referral_id'] !== null && $vip['referral_percentage'] > 0;
+        if ($vip !== null && ($vip['vip_applied'] > 0 || $hasReferral)) {
             // Match the invoice total, which calculates the approved discount
-            // from the current lines and the saved percentage.
-            $discount = VipDocumentDiscount::compute($subtotal, $vip['vip_tier'], $vip['vip_percentage'], true);
-            $amount = VipDocumentDiscount::billedAmount($amount, $discount['discount_amount']);
+            // from the current lines and the saved percentage. The case 195
+            // referral discount applies to the balance after VIP.
+            $discount = VipDocumentDiscount::compute($subtotal, $vip['vip_tier'], $vip['vip_percentage'], $vip['vip_applied'] > 0);
+            $referralAmount = $hasReferral
+                ? round($discount['total_to_pay'] * ($vip['referral_percentage'] / 100), 2)
+                : 0.0;
+            $totalToPay = round($discount['total_to_pay'] - $referralAmount, 2);
+            $amount = VipDocumentDiscount::billedAmount($amount, $discount['discount_amount'] + $referralAmount);
             if ($vip['vip_discount_amount'] !== $discount['discount_amount']
-                || $vip['total_to_pay'] !== $discount['total_to_pay']) {
+                || $vip['referral_discount_amount'] !== $referralAmount
+                || $vip['total_to_pay'] !== $totalToPay) {
                 $refresh = $pdo->prepare(<<<'SQL'
 UPDATE tblvip_document_discount
-SET ldiscount_amount = :discount_amount, ltotal_to_pay = :total_to_pay
+SET ldiscount_amount = :discount_amount, lreferral_amount = :referral_amount, ltotal_to_pay = :total_to_pay
 WHERE lmain_id = :main_id AND ldocument_type = 'invoice'
-  AND ldocument_refno = :invoice_refno AND lapplied = 1
+  AND ldocument_refno = :invoice_refno
 SQL);
                 $refresh->execute([
                     'discount_amount' => $discount['discount_amount'],
-                    'total_to_pay' => $discount['total_to_pay'],
+                    'referral_amount' => $referralAmount,
+                    'total_to_pay' => $totalToPay,
                     'main_id' => $mainId,
                     'invoice_refno' => $invoiceRefno,
                 ]);
