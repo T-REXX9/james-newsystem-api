@@ -591,7 +591,7 @@ SQL;
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Inquiry', 'Create', $inquiryRefno);
             $pdo->commit();
             $created = $this->getInquiry($mainId, $inquiryRefno) ?? [];
-            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $created);
+            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $created, self::vipDisabledFromPayload($payload));
             return $this->getInquiry($mainId, $inquiryRefno) ?? $created;
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -669,7 +669,7 @@ SQL;
                 'contact_id' => $customerId,
                 'sales_date' => $salesDate,
                 'grand_total' => $replacementTotal,
-            ]);
+            ], self::vipDisabledFromPayload($payload));
             $sourceTotalStmt = $pdo->prepare('SELECT COALESCE(SUM(COALESCE(lqty, 0) * COALESCE(lprice, 0)), 0) FROM tblinquiry_item WHERE linq_refno = :source_ref');
             $sourceTotalStmt->execute(['source_ref' => $sourceRefno]);
             $sourceTotal = (float) $sourceTotalStmt->fetchColumn();
@@ -846,17 +846,58 @@ SQL;
 
         $updated = $this->getInquiry($mainId, $inquiryRefno);
         if ($updated !== null) {
-            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated);
+            $vipDisabled = self::vipDisabledFromPayload($payload);
+            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated, $vipDisabled);
+            if ($vipDisabled !== null) {
+                $this->syncVipToLinkedSalesOrder($mainId, $inquiryRefno, $updated);
+            }
             $updated = $this->getInquiry($mainId, $inquiryRefno) ?? $updated;
         }
         return $updated;
     }
 
-    /** Recalculate from posted sales before saving, ignoring client VIP fields. */
-    private function persistResolvedVipForInquiry(int $mainId, string $inquiryRefno, array $record): void
+    /** Case 195: the Sales Inquiry VIP on/off toggle; null keeps the saved choice. */
+    private static function vipDisabledFromPayload(array $payload): ?bool
+    {
+        return array_key_exists('vip_disabled', $payload)
+            ? filter_var($payload['vip_disabled'], FILTER_VALIDATE_BOOL)
+            : null;
+    }
+
+    /**
+     * Case 195: keep the linked Sales Order's VIP discount matching the inquiry.
+     * Order Slip / Invoice copy it from the Sales Order when they are generated.
+     */
+    private function syncVipToLinkedSalesOrder(int $mainId, string $inquiryRefno, array $inquiry): void
+    {
+        $salesRefno = $this->findLinkedSalesRefno($mainId, $inquiryRefno);
+        if ($salesRefno === '') {
+            return;
+        }
+        $order = (new SalesOrderRepository($this->db))->getSalesOrder($mainId, $salesRefno);
+        if ($order === null) {
+            return;
+        }
+        (new VipDocumentDiscountRepository($this->db))->copyTo(
+            $mainId,
+            'sales_inquiry',
+            $inquiryRefno,
+            'sales_order',
+            $salesRefno,
+            (string) ($inquiry['contact_id'] ?? ''),
+            (string) ($order['order']['sales_date'] ?? $inquiry['sales_date'] ?? ''),
+            (float) ($order['summary']['grand_total'] ?? $inquiry['grand_total'] ?? 0)
+        );
+    }
+
+    /** Recalculate from posted sales before saving, ignoring client VIP fields except vip_disabled. */
+    private function persistResolvedVipForInquiry(int $mainId, string $inquiryRefno, array $record, ?bool $vipDisabled = null): void
     {
         $record['contact_id'] = (string) ($record['contact_id'] ?? $record['customer_id'] ?? '');
         $payload = $this->resolveVipPayloadForInquiry($mainId, $inquiryRefno, $record);
+        if ($vipDisabled !== null) {
+            $payload['vip_disabled'] = $vipDisabled;
+        }
         (new VipDocumentDiscountRepository($this->db))->upsertFromPayload(
             $mainId,
             'sales_inquiry',

@@ -7,21 +7,6 @@ namespace App\Support;
 final class VipDocumentDiscount
 {
     /**
-     * Discounts started with the 2026 sales year. Back-dated postings of
-     * older sales must keep their original undiscounted totals (case 195).
-     */
-    public const PROGRAM_START_DATE = '2026-01-01';
-
-    public static function appliesOnSalesDate(string $salesDate): bool
-    {
-        $date = substr(trim($salesDate), 0, 10);
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) !== 1) {
-            return true;
-        }
-        return $date >= self::PROGRAM_START_DATE;
-    }
-
-    /**
      * @return array{applied:bool,tier:string,percentage:float,discount_amount:float,total_to_pay:float}
      */
     public static function compute(float $grandTotal, string $standing, float $percentage, bool $apply): array

@@ -29,6 +29,7 @@ final class VipDocumentDiscountRepository
         $exists = $pdo->prepare($tableExistsSql);
         $exists->execute(['table_name' => 'tblvip_document_discount']);
         if ($exists->fetchColumn()) {
+            $this->ensureDisabledColumn();
             return;
         }
 
@@ -52,6 +53,7 @@ final class VipDocumentDiscountRepository
                     lpercentage DECIMAL(10,2) NOT NULL DEFAULT 0,
                     ldiscount_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
                     ltotal_to_pay DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    ldisabled TINYINT NOT NULL DEFAULT 0,
                     UNIQUE KEY uniq_vip_doc (ldocument_type, ldocument_refno)
                 )'
             );
@@ -60,20 +62,54 @@ final class VipDocumentDiscountRepository
         }
     }
 
+    private static bool $disabledColumnReady = false;
+
+    /** Migration 101 adds ldisabled; add it here too for databases that skipped it. */
+    private function ensureDisabledColumn(): void
+    {
+        if (self::$disabledColumnReady) {
+            return;
+        }
+        $pdo = $this->db->pdo();
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            $columns = $pdo->query('PRAGMA table_info(tblvip_document_discount)')->fetchAll(PDO::FETCH_COLUMN, 1);
+            $hasColumn = in_array('ldisabled', $columns, true);
+        } else {
+            $check = $pdo->prepare(
+                'SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = \'tblvip_document_discount\'
+                   AND COLUMN_NAME = \'ldisabled\''
+            );
+            $check->execute();
+            $hasColumn = (int) $check->fetchColumn() > 0;
+        }
+        if (!$hasColumn) {
+            if ($pdo->inTransaction()) {
+                throw new \RuntimeException(
+                    'VIP document discount storage is out of date; apply the API database migrations before saving sales documents.'
+                );
+            }
+            $pdo->exec('ALTER TABLE tblvip_document_discount ADD COLUMN ldisabled TINYINT NOT NULL DEFAULT 0');
+        }
+        self::$disabledColumnReady = true;
+    }
+
     /**
      * @return array{
      *   vip_applied:int,
      *   vip_tier:string,
      *   vip_percentage:float,
      *   vip_discount_amount:float,
-     *   total_to_pay:float
+     *   total_to_pay:float,
+     *   vip_disabled:int
      * }|null
      */
     public function get(string $documentType, string $documentRefno): ?array
     {
         $this->ensureTable();
         $stmt = $this->db->pdo()->prepare(
-            'SELECT lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay
+            'SELECT lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled
              FROM tblvip_document_discount
              WHERE ldocument_type = :type AND ldocument_refno = :refno
              LIMIT 1'
@@ -93,12 +129,13 @@ final class VipDocumentDiscountRepository
             'vip_percentage' => (float) ($row['lpercentage'] ?? 0),
             'vip_discount_amount' => (float) ($row['ldiscount_amount'] ?? 0),
             'total_to_pay' => (float) ($row['ltotal_to_pay'] ?? 0),
+            'vip_disabled' => (int) ($row['ldisabled'] ?? 0),
         ];
     }
 
     /**
      * @param list<string> $documentRefnos
-     * @return array<string, array{vip_applied:int,vip_tier:string,vip_percentage:float,vip_discount_amount:float,total_to_pay:float}>
+     * @return array<string, array{vip_applied:int,vip_tier:string,vip_percentage:float,vip_discount_amount:float,total_to_pay:float,vip_disabled:int}>
      */
     public function mapForType(string $documentType, array $documentRefnos): array
     {
@@ -114,7 +151,7 @@ final class VipDocumentDiscountRepository
             $placeholders[] = ':' . $key;
             $params[$key] = $ref;
         }
-        $sql = 'SELECT ldocument_refno, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay
+        $sql = 'SELECT ldocument_refno, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled
                 FROM tblvip_document_discount
                 WHERE ldocument_type = :type AND ldocument_refno IN (' . implode(', ', $placeholders) . ')';
         $stmt = $this->db->pdo()->prepare($sql);
@@ -128,6 +165,7 @@ final class VipDocumentDiscountRepository
                 'vip_percentage' => (float) ($row['lpercentage'] ?? 0),
                 'vip_discount_amount' => (float) ($row['ldiscount_amount'] ?? 0),
                 'total_to_pay' => (float) ($row['ltotal_to_pay'] ?? 0),
+                'vip_disabled' => (int) ($row['ldisabled'] ?? 0),
             ];
         }
         return $out;
@@ -146,6 +184,7 @@ final class VipDocumentDiscountRepository
             $row['vip_percentage'] = 0.0;
             $row['vip_discount_amount'] = 0.0;
             $row['total_to_pay'] = $grandTotal;
+            $row['vip_disabled'] = 0;
             return $row;
         }
 
@@ -168,6 +207,10 @@ final class VipDocumentDiscountRepository
         $applied = (int) ($payload['vip_applied'] ?? 0) > 0;
         $tier = strtolower(trim((string) ($payload['vip_tier'] ?? 'regular')));
         $percentage = (float) ($payload['vip_percentage'] ?? 0);
+        // Recheck/recalculate payloads omit vip_disabled: keep the staff choice.
+        $disabled = array_key_exists('vip_disabled', $payload)
+            ? filter_var($payload['vip_disabled'], FILTER_VALIDATE_BOOL)
+            : ((int) ($this->get($documentType, $documentRefno)['vip_disabled'] ?? 0)) > 0;
         $this->writeWithSilverRedemptionGuard(
             $mainId,
             $documentType,
@@ -177,7 +220,10 @@ final class VipDocumentDiscountRepository
             $grandTotal,
             $tier,
             $percentage,
-            $applied
+            $applied,
+            '',
+            '',
+            $disabled
         );
     }
 
@@ -209,7 +255,8 @@ final class VipDocumentDiscountRepository
             $percentage,
             ((int) $source['vip_applied']) > 0,
             $sourceType,
-            $sourceRefno
+            $sourceRefno,
+            ((int) ($source['vip_disabled'] ?? 0)) > 0
         );
     }
 
@@ -472,9 +519,11 @@ SQL);
         float $percentage,
         bool $applied,
         string $excludedType = '',
-        string $excludedRefno = ''
+        string $excludedRefno = '',
+        bool $disabled = false
     ): void {
-        if (!VipDocumentDiscount::appliesOnSalesDate($salesDate)) {
+        // Case 195: staff switched the VIP discount off on this Sales Order.
+        if ($disabled) {
             $applied = false;
         }
         $isRedeemableDocument = in_array($documentType, ['order_slip', 'invoice'], true);
@@ -485,7 +534,8 @@ SQL);
                 $documentRefno,
                 $contactId,
                 $salesDate,
-                VipDocumentDiscount::compute($grandTotal, $tier, $percentage, $applied)
+                VipDocumentDiscount::compute($grandTotal, $tier, $percentage, $applied),
+                $disabled
             );
             return;
         }
@@ -524,7 +574,7 @@ SQL);
                 true
             );
             $computed = VipDocumentDiscount::compute($grandTotal, $tier, $percentage, !$redeemed);
-            $this->write($mainId, $documentType, $documentRefno, $contactId, $salesDate, $computed);
+            $this->write($mainId, $documentType, $documentRefno, $contactId, $salesDate, $computed, $disabled);
 
             if ($ownsTransaction) {
                 $pdo->commit();
@@ -546,7 +596,8 @@ SQL);
         string $documentRefno,
         string $contactId,
         string $salesDate,
-        array $computed
+        array $computed,
+        bool $disabled = false
     ): void {
         $this->ensureTable();
         $pdo = $this->db->pdo();
@@ -558,7 +609,8 @@ SQL);
                 ltier = excluded.ltier,
                 lpercentage = excluded.lpercentage,
                 ldiscount_amount = excluded.ldiscount_amount,
-                ltotal_to_pay = excluded.ltotal_to_pay'
+                ltotal_to_pay = excluded.ltotal_to_pay,
+                ldisabled = excluded.ldisabled'
             : 'ON DUPLICATE KEY UPDATE
                 lcustomerid = VALUES(lcustomerid),
                 lsales_date = VALUES(lsales_date),
@@ -566,12 +618,13 @@ SQL);
                 ltier = VALUES(ltier),
                 lpercentage = VALUES(lpercentage),
                 ldiscount_amount = VALUES(ldiscount_amount),
-                ltotal_to_pay = VALUES(ltotal_to_pay)';
+                ltotal_to_pay = VALUES(ltotal_to_pay),
+                ldisabled = VALUES(ldisabled)';
         $stmt = $pdo->prepare(
             'INSERT INTO tblvip_document_discount
-                (lmain_id, ldocument_type, ldocument_refno, lcustomerid, lsales_date, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay)
+                (lmain_id, ldocument_type, ldocument_refno, lcustomerid, lsales_date, lapplied, ltier, lpercentage, ldiscount_amount, ltotal_to_pay, ldisabled)
              VALUES
-                (:main_id, :type, :refno, :customer_id, :sales_date, :applied, :tier, :percentage, :discount_amount, :total_to_pay)
+                (:main_id, :type, :refno, :customer_id, :sales_date, :applied, :tier, :percentage, :discount_amount, :total_to_pay, :disabled)
              ' . $upsertSql
         );
         $stmt->execute([
@@ -585,6 +638,7 @@ SQL);
             'percentage' => $computed['percentage'],
             'discount_amount' => $computed['discount_amount'],
             'total_to_pay' => $computed['total_to_pay'],
+            'disabled' => $disabled ? 1 : 0,
         ]);
     }
 }
