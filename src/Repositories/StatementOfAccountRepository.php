@@ -88,11 +88,16 @@ SQL;
         string $reportType,
         string $dateType,
         ?string $dateFrom,
-        ?string $dateTo
+        ?string $dateTo,
+        ?int $year = null
     ): array {
         $customer = $this->findCustomerBySession($customerId);
         if ($customer === null) {
             throw new RuntimeException('Customer not found');
+        }
+
+        if (strtolower(trim($reportType)) === 'yearly') {
+            return $this->buildYearlyStatement($customer, $year ?? (int) date('Y'));
         }
 
         [$normalizedDateType, $fromDate, $toDate] = $this->resolveDateRange($dateType, $dateFrom, $dateTo);
@@ -304,6 +309,163 @@ SQL;
                 'balance' => $runningBalance,
                 'row_count' => count($summaryRows),
             ],
+        ];
+    }
+
+    /**
+     * Owner's statement format (case 197): one calendar year of ledger entries,
+     * opened by the balance carried in from earlier years. Payments are dated by
+     * their check date and keep the DCR posting date in the description.
+     */
+    private function buildYearlyStatement(array $customer, int $year): array
+    {
+        $currentYear = (int) date('Y');
+        if ($year < 2000 || $year > $currentYear) {
+            $year = $currentYear;
+        }
+        $yearStart = sprintf('%04d-01-01', $year);
+        $yearEnd = sprintf('%04d-12-31', $year);
+        $statementDate = $year === $currentYear ? date('Y-m-d') : $yearEnd;
+
+        $guard = ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
+        $baseParams = [
+            'customer_id' => (string) ($customer['lsessionid'] ?? ''),
+            'ledger_main_id' => (string) ($customer['lmain_id'] ?? ''),
+        ];
+
+        $previousStmt = $this->db->pdo()->prepare(<<<SQL
+SELECT COALESCE(SUM(COALESCE(l.ldebit, 0)), 0) - COALESCE(SUM(COALESCE(l.lcredit, 0)), 0)
+FROM tblledger l
+WHERE l.lcustomerid = :customer_id
+  AND DATE(l.ldatetime) < :year_start
+{$guard}
+SQL);
+        $previousStmt->execute($baseParams + ['year_start' => $yearStart]);
+        $previousBalance = round((float) ($previousStmt->fetchColumn() ?: 0), 2);
+
+        $rowsStmt = $this->db->pdo()->prepare(<<<SQL
+SELECT
+    l.lid,
+    COALESCE(l.ltype, '') AS ltype,
+    COALESCE(l.lref_name, '') AS lref_name,
+    COALESCE(l.lmesssage, '') AS reference,
+    COALESCE(l.ldebit, 0) AS debit,
+    COALESCE(l.lcredit, 0) AS credit,
+    COALESCE(l.ldatetime, '') AS ldatetime,
+    COALESCE(l.lcheckdate, '') AS lcheckdate,
+    COALESCE(l.lcheck_no, '') AS lcheck_no,
+    COALESCE(l.ldcr, '') AS ldcr,
+    COALESCE(l.lremarks, '') AS remarks
+FROM tblledger l
+WHERE l.lcustomerid = :customer_id
+  AND DATE(l.ldatetime) >= :year_start
+  AND DATE(l.ldatetime) <= :year_end
+  AND (COALESCE(l.ldebit, 0) <> 0 OR COALESCE(l.lcredit, 0) <> 0)
+{$guard}
+ORDER BY l.ldatetime ASC, l.lid ASC
+SQL);
+        $rowsStmt->execute($baseParams + ['year_start' => $yearStart, 'year_end' => $yearEnd]);
+
+        $entries = [];
+        foreach ($rowsStmt->fetchAll(PDO::FETCH_ASSOC) as $index => $row) {
+            $entries[] = $this->mapYearlyEntry($row, $index);
+        }
+        // Owner's format lists entries by transaction date (check date for payments).
+        usort($entries, static fn (array $a, array $b): int => [$a['date'], $a['sort']] <=> [$b['date'], $b['sort']]);
+
+        $totals = ['charges' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'other_credits' => 0.0];
+        $running = $previousBalance;
+        $rows = [];
+        foreach ($entries as $entry) {
+            $running = round($running + $entry['charge'] - $entry['credit'], 2);
+            $totals['charges'] += $entry['charge'];
+            $totals[$entry['bucket']] += $entry['credit'];
+            unset($entry['sort'], $entry['bucket']);
+            $entry['balance'] = $running;
+            $rows[] = $entry;
+        }
+        $totals = array_map(static fn (float $value): float => round($value, 2), $totals);
+        $credits = round($totals['payments'] + $totals['discounts'] + $totals['other_credits'], 2);
+        $yearBalance = round($totals['charges'] - $credits, 2);
+
+        return [
+            'customer' => $this->mapCustomer($customer),
+            'report_type' => 'yearly',
+            'year' => $year,
+            'period_from' => $yearStart,
+            'period_to' => $statementDate,
+            'statement_date' => date('Y-m-d'),
+            'rows' => $rows,
+            'totals' => [
+                'previous_balance' => $previousBalance,
+                'charges' => $totals['charges'],
+                'payments' => $totals['payments'],
+                'discounts' => $totals['discounts'],
+                'other_credits' => $totals['other_credits'],
+                'credits' => $credits,
+                'year_balance' => $yearBalance,
+                'outstanding' => round($previousBalance + $yearBalance, 2),
+                'row_count' => count($rows),
+            ],
+        ];
+    }
+
+    private function mapYearlyEntry(array $row, int $sort): array
+    {
+        $refName = strtolower(trim((string) $row['lref_name']));
+        $debit = round((float) $row['debit'], 2);
+        $credit = round((float) $row['credit'], 2);
+        $reference = trim((string) $row['reference']);
+        $remarks = trim((string) $row['remarks']);
+        $postedDate = $this->normalizeDate((string) $row['ldatetime']);
+        $date = $postedDate;
+        $bucket = 'other_credits';
+
+        if ($credit > 0 && $refName === 'dcr') {
+            $bucket = 'payments';
+            $checkDate = $this->normalizeDate((string) $row['lcheckdate']);
+            $date = $checkDate ?? $postedDate;
+            $description = 'Payment';
+            if ($checkDate !== null && $postedDate !== null && $checkDate !== $postedDate) {
+                $description .= ' - posted ' . date('j M', (int) strtotime($postedDate));
+            }
+            $dcr = preg_replace('/^DCR-?/i', '', trim((string) $row['ldcr'])) ?? '';
+            $detail = trim((string) $row['lcheck_no']);
+            $parts = array_values(array_filter([$dcr, $detail !== '' ? $detail : $reference], static fn ($v) => $v !== ''));
+            $reference = implode(' / ', $parts);
+        } elseif ($credit > 0 && $refName === 'adjustment' && stripos($remarks, 'discount') !== false) {
+            $bucket = 'discounts';
+            $description = preg_match('/(\d+(?:\.\d+)?)\s*%/', $remarks, $pct) ? $pct[1] . '% discount' : 'Discount';
+            if (preg_match('/ORDER\s*REF\s*#?\s*:?\s*([A-Z0-9][A-Z0-9-]*\d)/i', $remarks, $order)) {
+                $description .= ' - Order ' . strtoupper($order[1]);
+            }
+        } elseif ($credit > 0) {
+            $description = match (true) {
+                $refName === 'credit memo' || stripos($remarks, 'return') !== false => 'Sales return',
+                $refName === 'adjustment' => 'Adjustment',
+                default => 'Credit',
+            };
+        } else {
+            $description = match ($refName) {
+                'order slip' => 'Order',
+                'invoice' => 'Invoice',
+                'freight charges' => 'Freight charges',
+                'debit memo' => 'Debit memo',
+                'adjustment' => 'Adjustment',
+                default => 'Charge',
+            };
+        }
+
+        return [
+            'id' => (int) $row['lid'],
+            'date' => $date,
+            'posted_date' => $postedDate,
+            'description' => $description,
+            'reference' => $reference,
+            'charge' => $debit,
+            'credit' => $credit,
+            'sort' => $sort,
+            'bucket' => $bucket,
         ];
     }
 

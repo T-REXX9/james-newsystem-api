@@ -58,6 +58,7 @@ final class StatementOfAccountController
         if ($mainId > 0) {
             $customerId = $this->redirects?->resolve($mainId, $customerId)['session_id'] ?? $customerId;
         }
-        return $this->repo->getStatementOfAccount($customerId, $reportType, $dateType, $dateFrom, $dateTo);
+        $year = isset($query['year']) && is_numeric($query['year']) ? (int) $query['year'] : null;
+        return $this->repo->getStatementOfAccount($customerId, $reportType, $dateType, $dateFrom, $dateTo, $year);
     }
 }
