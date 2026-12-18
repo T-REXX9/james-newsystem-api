@@ -99,6 +99,9 @@ SQL;
         if (strtolower(trim($reportType)) === 'yearly') {
             return $this->buildYearlyStatement($customer, $year ?? (int) date('Y'));
         }
+        if (strtolower(trim($reportType)) === 'yearly_summary') {
+            return $this->buildYearlySummary($customer);
+        }
 
         [$normalizedDateType, $fromDate, $toDate] = $this->resolveDateRange($dateType, $dateFrom, $dateTo);
         $normalizedReportType = strtolower(trim($reportType)) === 'summary' ? 'summary' : 'detailed';
@@ -325,53 +328,19 @@ SQL;
         }
         $yearStart = sprintf('%04d-01-01', $year);
         $yearEnd = sprintf('%04d-12-31', $year);
-        $statementDate = $year === $currentYear ? date('Y-m-d') : $yearEnd;
 
-        $guard = ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
-        $baseParams = [
-            'customer_id' => (string) ($customer['lsessionid'] ?? ''),
-            'ledger_main_id' => (string) ($customer['lmain_id'] ?? ''),
-        ];
-
-        $previousStmt = $this->db->pdo()->prepare(<<<SQL
-SELECT COALESCE(SUM(COALESCE(l.ldebit, 0)), 0) - COALESCE(SUM(COALESCE(l.lcredit, 0)), 0)
-FROM tblledger l
-WHERE l.lcustomerid = :customer_id
-  AND DATE(l.ldatetime) < :year_start
-{$guard}
-SQL);
-        $previousStmt->execute($baseParams + ['year_start' => $yearStart]);
-        $previousBalance = round((float) ($previousStmt->fetchColumn() ?: 0), 2);
-
-        $rowsStmt = $this->db->pdo()->prepare(<<<SQL
-SELECT
-    l.lid,
-    COALESCE(l.ltype, '') AS ltype,
-    COALESCE(l.lref_name, '') AS lref_name,
-    COALESCE(l.lmesssage, '') AS reference,
-    COALESCE(l.ldebit, 0) AS debit,
-    COALESCE(l.lcredit, 0) AS credit,
-    COALESCE(l.ldatetime, '') AS ldatetime,
-    COALESCE(l.lcheckdate, '') AS lcheckdate,
-    COALESCE(l.lcheck_no, '') AS lcheck_no,
-    COALESCE(l.ldcr, '') AS ldcr,
-    COALESCE(l.lremarks, '') AS remarks
-FROM tblledger l
-WHERE l.lcustomerid = :customer_id
-  AND DATE(l.ldatetime) >= :year_start
-  AND DATE(l.ldatetime) <= :year_end
-  AND (COALESCE(l.ldebit, 0) <> 0 OR COALESCE(l.lcredit, 0) <> 0)
-{$guard}
-ORDER BY l.ldatetime ASC, l.lid ASC
-SQL);
-        $rowsStmt->execute($baseParams + ['year_start' => $yearStart, 'year_end' => $yearEnd]);
-
+        // Rows are filtered by the same date they are listed under (check date
+        // for payments), so the listing always stays inside the billing period.
+        $previousBalance = 0.0;
         $entries = [];
-        foreach ($rowsStmt->fetchAll(PDO::FETCH_ASSOC) as $index => $row) {
-            $entries[] = $this->mapYearlyEntry($row, $index);
+        foreach ($this->loadStatementEntries($customer) as $entry) {
+            if ($entry['date'] < $yearStart) {
+                $previousBalance += $entry['charge'] - $entry['credit'];
+            } elseif ($entry['date'] <= $yearEnd) {
+                $entries[] = $entry;
+            }
         }
-        // Owner's format lists entries by transaction date (check date for payments).
-        usort($entries, static fn (array $a, array $b): int => [$a['date'], $a['sort']] <=> [$b['date'], $b['sort']]);
+        $previousBalance = round($previousBalance, 2);
 
         $totals = ['charges' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'other_credits' => 0.0];
         $running = $previousBalance;
@@ -388,12 +357,19 @@ SQL);
         $credits = round($totals['payments'] + $totals['discounts'] + $totals['other_credits'], 2);
         $yearBalance = round($totals['charges'] - $credits, 2);
 
+        $periodTo = $yearEnd;
+        if ($year === $currentYear) {
+            // Current year runs to today, or to a later post-dated check still listed.
+            $lastRowDate = $rows === [] ? '' : (string) $rows[count($rows) - 1]['date'];
+            $periodTo = max(date('Y-m-d'), $lastRowDate);
+        }
+
         return [
             'customer' => $this->mapCustomer($customer),
             'report_type' => 'yearly',
             'year' => $year,
             'period_from' => $yearStart,
-            'period_to' => $statementDate,
+            'period_to' => $periodTo,
             'statement_date' => date('Y-m-d'),
             'rows' => $rows,
             'totals' => [
@@ -410,6 +386,103 @@ SQL);
         ];
     }
 
+    /**
+     * Per-year sales, payments and balance (case 197 follow-up), using the same
+     * dates as the yearly statement so each year matches its statement.
+     */
+    private function buildYearlySummary(array $customer): array
+    {
+        $years = [];
+        foreach ($this->loadStatementEntries($customer) as $entry) {
+            $year = (int) substr((string) $entry['date'], 0, 4);
+            $years[$year] ??= ['charges' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'other_credits' => 0.0];
+            $years[$year]['charges'] += $entry['charge'];
+            $years[$year][$entry['bucket']] += $entry['credit'];
+        }
+        ksort($years);
+
+        $outstanding = 0.0;
+        $rows = [];
+        $sum = ['charges' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'other_credits' => 0.0];
+        foreach ($years as $year => $values) {
+            $values = array_map(static fn (float $value): float => round($value, 2), $values);
+            $yearBalance = round($values['charges'] - $values['payments'] - $values['discounts'] - $values['other_credits'], 2);
+            $previous = $outstanding;
+            $outstanding = round($outstanding + $yearBalance, 2);
+            foreach ($sum as $key => $total) {
+                $sum[$key] = $total + $values[$key];
+            }
+            $rows[] = [
+                'year' => $year,
+                'previous_balance' => $previous,
+                'charges' => $values['charges'],
+                'payments' => $values['payments'],
+                'discounts' => $values['discounts'],
+                'other_credits' => $values['other_credits'],
+                'year_balance' => $yearBalance,
+                'outstanding' => $outstanding,
+            ];
+        }
+        $sum = array_map(static fn (float $value): float => round($value, 2), $sum);
+
+        return [
+            'customer' => $this->mapCustomer($customer),
+            'report_type' => 'yearly_summary',
+            'statement_date' => date('Y-m-d'),
+            'rows' => $rows,
+            'totals' => $sum + [
+                'outstanding' => $outstanding,
+                'row_count' => count($rows),
+            ],
+        ];
+    }
+
+    /**
+     * Every non-zero ledger entry of the customer, mapped and sorted by the
+     * date shown on the statement (check date for payments).
+     *
+     * @return list<array{id:int,date:string,posted_date:?string,description:string,reference:string,charge:float,credit:float,sort:int,bucket:string}>
+     */
+    private function loadStatementEntries(array $customer): array
+    {
+        $guard = ' AND l.lmainid = :ledger_main_id AND ' . AccountingReadGuard::ledger('l');
+        $stmt = $this->db->pdo()->prepare(<<<SQL
+SELECT
+    l.lid,
+    COALESCE(l.ltype, '') AS ltype,
+    COALESCE(l.lref_name, '') AS lref_name,
+    COALESCE(l.lmesssage, '') AS reference,
+    COALESCE(l.ldebit, 0) AS debit,
+    COALESCE(l.lcredit, 0) AS credit,
+    COALESCE(l.ldatetime, '') AS ldatetime,
+    COALESCE(l.lcheckdate, '') AS lcheckdate,
+    COALESCE(l.lcheck_no, '') AS lcheck_no,
+    COALESCE(l.ldcr, '') AS ldcr,
+    COALESCE(l.lremarks, '') AS remarks
+FROM tblledger l
+WHERE l.lcustomerid = :customer_id
+  AND l.ldatetime IS NOT NULL
+  AND (COALESCE(l.ldebit, 0) <> 0 OR COALESCE(l.lcredit, 0) <> 0)
+{$guard}
+ORDER BY l.ldatetime ASC, l.lid ASC
+SQL);
+        $stmt->execute([
+            'customer_id' => (string) ($customer['lsessionid'] ?? ''),
+            'ledger_main_id' => (string) ($customer['lmain_id'] ?? ''),
+        ]);
+
+        $entries = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $index => $row) {
+            $entry = $this->mapYearlyEntry($row, $index);
+            if ($entry['date'] !== null) {
+                $entries[] = $entry;
+            }
+        }
+        usort($entries, static fn (array $a, array $b): int => [$a['date'], $a['sort']] <=> [$b['date'], $b['sort']]);
+
+        return $entries;
+    }
+
     private function mapYearlyEntry(array $row, int $sort): array
     {
         $refName = strtolower(trim((string) $row['lref_name']));
@@ -424,6 +497,9 @@ SQL);
         if ($credit > 0 && $refName === 'dcr') {
             $bucket = 'payments';
             $checkDate = $this->normalizeDate((string) $row['lcheckdate']);
+            if ($checkDate !== null && $checkDate < '2000-01-01') {
+                $checkDate = null; // legacy placeholder such as 01/01/1970
+            }
             $date = $checkDate ?? $postedDate;
             $description = 'Payment';
             if ($checkDate !== null && $postedDate !== null && $checkDate !== $postedDate) {
