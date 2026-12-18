@@ -19,6 +19,9 @@ final class IncidentReportReadStateStore
 {
     private const MIGRATION_FILE = __DIR__ . '/../../migrations/093_incident_report_read_states.sql';
 
+    /** Case 192 (owner, 2026-12-17): pending reports count from December 2026 onwards only. */
+    private const PENDING_SINCE = '2026-12-01';
+
     /** Filed-at windows, Monday-start week, all relative to the DB server date. */
     private const PERIOD_CONDITIONS = [
         'today' => 'ir.created_at >= CURDATE()',
@@ -99,6 +102,7 @@ final class IncidentReportReadStateStore
     /**
      * Case 190/192 follow-up: "Pending Incident Reports" per customer. A report
      * stays here until it is approved or rejected, no matter who opened it.
+     * Reports filed before PENDING_SINCE are left out.
      *
      * @return array<string, array{total: int, today: int, week: int, month: int, latest_at: string}>
      */
@@ -115,9 +119,15 @@ final class IncidentReportReadStateStore
              FROM incident_reports ir
              WHERE ir.main_id = :main_id
                AND LOWER(COALESCE(NULLIF(ir.approval_status, ''), 'pending')) = 'pending'
+               AND ir.created_at >= :since_created
+               AND (ir.report_date IS NULL OR ir.report_date >= :since_report)
              GROUP BY ir.contact_id"
         );
-        $stmt->execute(['main_id' => $mainId]);
+        $stmt->execute([
+            'main_id' => $mainId,
+            'since_created' => self::PENDING_SINCE . ' 00:00:00',
+            'since_report' => self::PENDING_SINCE,
+        ]);
 
         return $this->countsByContact($stmt->fetchAll(PDO::FETCH_ASSOC) ?: []);
     }
