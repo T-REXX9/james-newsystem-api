@@ -75,6 +75,8 @@ use App\Controllers\DailyCallListNoteController;
 use App\Controllers\DailyCallScriptController;
 use App\Controllers\DailyCallQaController;
 use App\Controllers\ServerMaintenanceController;
+use App\Controllers\FacebookConnectionController;
+use App\Controllers\MessengerWebhookController;
 use App\Controllers\RolePermissionController;
 use App\Services\DatabaseBackupService;
 use App\Services\AutomaticBackupSettingsStore;
@@ -87,6 +89,8 @@ use App\Services\AutomaticBackupNotifier;
 use App\Services\BackupDestinationLister;
 use App\Services\GoogleDriveBackupClient;
 use App\Services\GoogleDriveBackupStore;
+use App\Services\FacebookConnectionStore;
+use App\Services\MessengerWebhookEventLog;
 use App\Http\Router;
 use App\Middleware\PermissionMiddleware;
 use App\Security\TokenService;
@@ -277,6 +281,8 @@ require __DIR__ . '/Controllers/DailyCallListNoteController.php';
 require __DIR__ . '/Controllers/DailyCallScriptController.php';
 require __DIR__ . '/Controllers/DailyCallQaController.php';
 require __DIR__ . '/Controllers/ServerMaintenanceController.php';
+require __DIR__ . '/Controllers/FacebookConnectionController.php';
+require __DIR__ . '/Controllers/MessengerWebhookController.php';
 require __DIR__ . '/Controllers/RolePermissionController.php';
 require __DIR__ . '/Controllers/CustomerDuplicateRequestController.php';
 require __DIR__ . '/Controllers/CustomerMergeController.php';
@@ -292,6 +298,8 @@ require __DIR__ . '/Services/AutomaticBackupSchedulerState.php';
 require __DIR__ . '/Services/AutomaticBackupNotifier.php';
 require __DIR__ . '/Services/BackupDestinationLister.php';
 require __DIR__ . '/Services/GoogleDriveBackupStore.php';
+require __DIR__ . '/Services/FacebookConnectionStore.php';
+require __DIR__ . '/Services/MessengerWebhookEventLog.php';
 require __DIR__ . '/Services/GoogleDriveBackupClient.php';
 
 Env::load(dirname(__DIR__) . '/.env');
@@ -485,6 +493,12 @@ function app_router(): Router
     $freightChargesDumpUploadStore = new CorporateDumpUploadStore($freightChargesDumpUploadDir, ['.jsonl.gz']);
     $automaticBackupNotifier = new AutomaticBackupNotifier($db);
     $googleDriveBackupStore = new GoogleDriveBackupStore(dirname(__DIR__) . '/storage/google-drive-backup.json');
+    $facebookConnectionStore = new FacebookConnectionStore(dirname(__DIR__) . '/storage/facebook-connection.json');
+    $facebookConnectionController = new FacebookConnectionController($facebookConnectionStore);
+    $messengerWebhookController = new MessengerWebhookController(
+        $facebookConnectionStore,
+        new MessengerWebhookEventLog(dirname(__DIR__) . '/storage/messenger-webhook-events')
+    );
     $googleDriveBackupClient = new GoogleDriveBackupClient($googleDriveBackupStore);
     $automaticBackupRunner = new AutomaticBackupRunner(
         $automaticBackupStore,
@@ -1612,6 +1626,12 @@ function app_router(): Router
     $router->post('/api/v1/server-maintenance/google-drive/connect', $requireMasterUser([$serverMaintenanceController, 'startGoogleDriveConnect']));
     $router->post('/api/v1/server-maintenance/google-drive/connect/poll', $requireMasterUser([$serverMaintenanceController, 'pollGoogleDriveConnect']));
     $router->delete('/api/v1/server-maintenance/google-drive', $requireMasterUser([$serverMaintenanceController, 'disconnectGoogleDrive']));
+    // Facebook Connection (Master User only; secrets are never returned)
+    $router->get('/api/v1/facebook-connection', $requireMasterUser([$facebookConnectionController, 'show']));
+    $router->patch('/api/v1/facebook-connection', $requireMasterUser([$facebookConnectionController, 'update']));
+    // Messenger webhook callback (public: Meta calls it; GET checks the Verify Token, POST checks the App Secret signature)
+    $router->get('/api/v1/webhooks/messenger', [$messengerWebhookController, 'verify']);
+    $router->post('/api/v1/webhooks/messenger', [$messengerWebhookController, 'receive']);
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads', $requireMasterUser([$serverMaintenanceController, 'createCorporateDumpUpload']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/chunks', $requireMasterUser([$serverMaintenanceController, 'appendCorporateDumpChunk']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/import', $requireMasterUser([$serverMaintenanceController, 'importCorporateDumpUpload']));

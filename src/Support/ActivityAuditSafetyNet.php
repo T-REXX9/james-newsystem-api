@@ -133,6 +133,7 @@ final class ActivityAuditSafetyNet
         'call-system' => 'Call System',
         'sms-gateway' => 'SMS',
         'server-maintenance' => 'Server Maintenance',
+        'facebook-connection' => 'Facebook Connection',
     ];
 
     /** Trailing route words that name a thing being added (POST) rather than a verb. */

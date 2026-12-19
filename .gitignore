@@ -39,3 +39,6 @@ dist-codex*/
 /storage/automatic-backup-scheduler.json
 /storage/automatic-backup.log
 /storage/google-drive-backup.json
+/storage/facebook-connection.json
+/storage/facebook-connection.json.tmp
+/storage/messenger-webhook-events/
