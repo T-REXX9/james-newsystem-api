@@ -27,8 +27,9 @@ final class SalesInquiryController
         $perPage = max(1, (int) ($query['per_page'] ?? 50));
         $dateFrom = $this->normalizeListDate($query['date_from'] ?? '');
         $dateTo = $this->normalizeListDate($query['date_to'] ?? '');
+        $contactId = trim((string) ($query['contact_id'] ?? ''));
 
-        return $this->repo->listInquiries($mainId, $search, $status, $page, $perPage, '', $dateFrom, $dateTo);
+        return $this->repo->listInquiries($mainId, $search, $status, $page, $perPage, $contactId, $dateFrom, $dateTo);
     }
 
     private function normalizeListDate(mixed $value): string
