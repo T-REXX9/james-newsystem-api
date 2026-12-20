@@ -102,6 +102,9 @@ SQL;
         if (strtolower(trim($reportType)) === 'yearly_summary') {
             return $this->buildYearlySummary($customer);
         }
+        if (strtolower(trim($reportType)) === 'year_detail') {
+            return $this->buildYearDetail($customer, $year ?? (int) date('Y'));
+        }
 
         [$normalizedDateType, $fromDate, $toDate] = $this->resolveDateRange($dateType, $dateFrom, $dateTo);
         $normalizedReportType = strtolower(trim($reportType)) === 'summary' ? 'summary' : 'detailed';
@@ -349,7 +352,7 @@ SQL;
             $running = round($running + $entry['charge'] - $entry['credit'], 2);
             $totals['charges'] += $entry['charge'];
             $totals[$entry['bucket']] += $entry['credit'];
-            unset($entry['sort'], $entry['bucket']);
+            unset($entry['sort'], $entry['bucket'], $entry['detail']);
             $entry['balance'] = $running;
             $rows[] = $entry;
         }
@@ -438,10 +441,95 @@ SQL;
     }
 
     /**
+     * One year split into sales, payments, discounts and returns (case 197
+     * "Year detail"). Entries belong to the year they were posted (ledger
+     * date), as in the owner's sample; payments also show their check date.
+     */
+    private function buildYearDetail(array $customer, int $year): array
+    {
+        $currentYear = (int) date('Y');
+        if ($year < 2000 || $year > $currentYear) {
+            $year = $currentYear;
+        }
+        $yearStart = sprintf('%04d-01-01', $year);
+        $yearEnd = sprintf('%04d-12-31', $year);
+
+        $sales = [];
+        $payments = [];
+        $discounts = [];
+        $returns = [];
+        $sum = ['sales' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'returns' => 0.0];
+        $entries = $this->loadStatementEntries($customer);
+        usort($entries, static fn (array $a, array $b): int => [$a['posted_date'], $a['date'], $a['sort']] <=> [$b['posted_date'], $b['date'], $b['sort']]);
+        foreach ($entries as $entry) {
+            $posted = (string) ($entry['posted_date'] ?? $entry['date']);
+            if ($posted < $yearStart || $posted > $yearEnd) {
+                continue;
+            }
+            $detail = $entry['detail'];
+            if ($entry['charge'] > 0) {
+                $sum['sales'] += $entry['charge'];
+                $sales[] = [
+                    'id' => $entry['id'],
+                    'date' => $entry['date'],
+                    'description' => $entry['description'],
+                    'reference' => $detail['doc_ref'],
+                    'amount' => $entry['charge'],
+                ];
+            }
+            if ($entry['credit'] <= 0) {
+                continue;
+            }
+            if ($entry['bucket'] === 'payments') {
+                $sum['payments'] += $entry['credit'];
+                $payments[] = [
+                    'id' => $entry['id'],
+                    'posted_date' => $entry['posted_date'],
+                    'dcr' => $detail['dcr'],
+                    'check_detail' => $detail['check_detail'],
+                    'check_date' => $detail['check_date'],
+                    'amount' => $entry['credit'],
+                ];
+            } else {
+                $key = $entry['bucket'] === 'discounts' ? 'discounts' : 'returns';
+                $sum[$key] += $entry['credit'];
+                $row = [
+                    'id' => $entry['id'],
+                    'date' => $entry['date'],
+                    'description' => $entry['description'],
+                    'reference' => $detail['doc_ref'],
+                    'order_ref' => $detail['order_ref'],
+                    'amount' => $entry['credit'],
+                ];
+                if ($key === 'discounts') {
+                    $discounts[] = $row;
+                } else {
+                    $returns[] = $row;
+                }
+            }
+        }
+        $sum = array_map(static fn (float $value): float => round($value, 2), $sum);
+
+        return [
+            'customer' => $this->mapCustomer($customer),
+            'report_type' => 'year_detail',
+            'year' => $year,
+            'statement_date' => date('Y-m-d'),
+            'sales' => $sales,
+            'payments' => $payments,
+            'discounts' => $discounts,
+            'returns' => $returns,
+            'totals' => $sum + [
+                'balance' => round($sum['sales'] - $sum['payments'] - $sum['discounts'] - $sum['returns'], 2),
+            ],
+        ];
+    }
+
+    /**
      * Every non-zero ledger entry of the customer, mapped and sorted by the
      * date shown on the statement (check date for payments).
      *
-     * @return list<array{id:int,date:string,posted_date:?string,description:string,reference:string,charge:float,credit:float,sort:int,bucket:string}>
+     * @return list<array{id:int,date:string,posted_date:?string,description:string,reference:string,charge:float,credit:float,sort:int,bucket:string,detail:array}>
      */
     private function loadStatementEntries(array $customer): array
     {
@@ -493,6 +581,9 @@ SQL);
         $postedDate = $this->normalizeDate((string) $row['ldatetime']);
         $date = $postedDate;
         $bucket = 'other_credits';
+        $orderRef = preg_match('/ORDER\s*REF\s*#?\s*:?\s*([A-Z0-9][A-Z0-9-]*\d)/i', $remarks, $order) ? strtoupper($order[1]) : '';
+        // Separate columns for the Year detail view (case 197).
+        $detail = ['doc_ref' => $reference, 'order_ref' => $orderRef, 'dcr' => '', 'check_detail' => '', 'check_date' => null];
 
         if ($credit > 0 && $refName === 'dcr') {
             $bucket = 'payments';
@@ -506,14 +597,17 @@ SQL);
                 $description .= ' - posted ' . date('j M', (int) strtotime($postedDate));
             }
             $dcr = preg_replace('/^DCR-?/i', '', trim((string) $row['ldcr'])) ?? '';
-            $detail = trim((string) $row['lcheck_no']);
-            $parts = array_values(array_filter([$dcr, $detail !== '' ? $detail : $reference], static fn ($v) => $v !== ''));
+            $checkNo = trim((string) $row['lcheck_no']);
+            $parts = array_values(array_filter([$dcr, $checkNo !== '' ? $checkNo : $reference], static fn ($v) => $v !== ''));
+            $detail['dcr'] = $dcr;
+            $detail['check_detail'] = $checkNo !== '' ? $checkNo : $reference;
+            $detail['check_date'] = $checkDate;
             $reference = implode(' / ', $parts);
         } elseif ($credit > 0 && $refName === 'adjustment' && stripos($remarks, 'discount') !== false) {
             $bucket = 'discounts';
             $description = preg_match('/(\d+(?:\.\d+)?)\s*%/', $remarks, $pct) ? $pct[1] . '% discount' : 'Discount';
-            if (preg_match('/ORDER\s*REF\s*#?\s*:?\s*([A-Z0-9][A-Z0-9-]*\d)/i', $remarks, $order)) {
-                $description .= ' - Order ' . strtoupper($order[1]);
+            if ($orderRef !== '') {
+                $description .= ' - Order ' . $orderRef;
             }
         } elseif ($credit > 0) {
             $description = match (true) {
@@ -542,6 +636,7 @@ SQL);
             'credit' => $credit,
             'sort' => $sort,
             'bucket' => $bucket,
+            'detail' => $detail,
         ];
     }
 
