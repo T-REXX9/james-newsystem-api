@@ -24,6 +24,7 @@ $pdo->exec('CREATE TABLE tblinventory_item (
     lid INTEGER PRIMARY KEY,
     lsession TEXT,
     lpartno TEXT,
+    lopn_number TEXT,
     litemcode TEXT,
     ldescription TEXT,
     lproduct_group TEXT,
@@ -57,11 +58,11 @@ $property = $reflection->getProperty('pdo');
 $property->setValue($db, $pdo);
 
 $pdo->exec("INSERT INTO tblinventory_item
-    (lid, lsession, lpartno, litemcode, ldescription, lproduct_group, llocation, lreorder_amt, lmain_id, lstatus)
+    (lid, lsession, lpartno, lopn_number, litemcode, ldescription, lproduct_group, llocation, lreorder_amt, lmain_id, lstatus)
     VALUES
-    (1, 'item-1', 'PN-001', 'IT-001', 'NOZZLE', 'Fuel System', 'A-01', 15, 1, 1),
-    (2, 'item-2', 'PN-002', 'IT-002', 'FILTER', 'Fuel System', 'B-02', 4, 1, 1),
-    (3, 'item-3', 'PN-003', 'IT-003', 'GASKET', 'Fuel System', 'C-03', 2, 1, 1)");
+    (1, 'item-1', 'PN-001', 'OPN-001', 'IT-001', 'NOZZLE', 'Fuel System', 'A-01', 15, 1, 1),
+    (2, 'item-2', 'PN-002', NULL, 'IT-002', 'FILTER', 'Fuel System', 'B-02', 4, 1, 1),
+    (3, 'item-3', 'PN-003', '', 'IT-003', 'GASKET', 'Fuel System', 'C-03', 2, 1, 1)");
 $pdo->exec("INSERT INTO tblinventory_price (lid, linv_refno, lprice_name, lprice_amt) VALUES
     (1, 'item-1', 'VIP 1', 18),
     (2, 'item-1', 'AAA', 0)");
@@ -103,6 +104,14 @@ inventory_report_expect(
 inventory_report_expect(
     ($result['items'][0]['last_rr_qty'] ?? null) === 3.0,
     'report returns the inbound qty of that latest Receiving, not an older Receiving and not a sum'
+);
+inventory_report_expect(
+    ($result['items'][0]['original_part_no'] ?? null) === 'OPN-001',
+    'report returns the Product Database original part number'
+);
+inventory_report_expect(
+    ($result['items'][1]['original_part_no'] ?? null) === '',
+    'blank original part number comes back as an empty string'
 );
 inventory_report_expect(
     ($result['items'][1]['part_no'] ?? '') === 'PN-002',

@@ -131,6 +131,7 @@ final class InventoryReportRepository
             $rows[] = [
                 'id' => $session,
                 'part_no' => (string) ($item['part_no'] ?? ''),
+                'original_part_no' => (string) ($item['original_part_no'] ?? ''),
                 'item_code' => (string) ($item['item_code'] ?? ''),
                 'description' => (string) ($item['description'] ?? ''),
                 'category' => (string) ($item['category'] ?? ''),
@@ -190,6 +191,7 @@ SELECT
     itm.lid AS item_id,
     itm.lsession AS item_session,
     COALESCE(itm.lpartno, '') AS part_no,
+    COALESCE(itm.lopn_number, '') AS original_part_no,
     COALESCE(itm.litemcode, '') AS item_code,
     COALESCE(itm.ldescription, '') AS description,
     COALESCE(itm.lproduct_group, '') AS category,
