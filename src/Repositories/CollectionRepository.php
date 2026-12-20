@@ -106,8 +106,10 @@ SQL;
         $params = ['main_id' => $mainId];
 
         if ($search !== '') {
-            $sql .= ' AND (col.lcolection_no LIKE :search OR col.lrefno LIKE :search)';
-            $params['search'] = '%' . $search . '%';
+            // Native prepares (emulation off) reject a reused named placeholder.
+            $sql .= ' AND (col.lcolection_no LIKE :search_no OR col.lrefno LIKE :search_refno)';
+            $params['search_no'] = '%' . $search . '%';
+            $params['search_refno'] = '%' . $search . '%';
         }
         if ($status !== '') {
             $sql .= ' AND col.lstatus = :status';
