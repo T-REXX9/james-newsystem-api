@@ -1187,9 +1187,6 @@ SQL;
                 continue;
             }
             $rank = count($costsBySession[$session] ?? []) + 1;
-            if ($rank > 3) {
-                continue;
-            }
             $isBlacklisted = (int) ($cost['supplier_status'] ?? 1) !== 1;
             $costsBySession[$session][] = [
                 'supplier_id' => (string) ($cost['supplier_id'] ?? ''),
