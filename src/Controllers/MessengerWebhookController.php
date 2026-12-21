@@ -23,14 +23,17 @@ final class MessengerWebhookController
     private Closure $rawBody;
     private Closure $signature;
     private Closure $send;
+    private ?Closure $ingest;
 
     public function __construct(
         private readonly FacebookConnectionStore $store,
         private readonly MessengerWebhookEventLog $eventLog,
         ?Closure $rawBody = null,
         ?Closure $signature = null,
-        ?Closure $send = null
+        ?Closure $send = null,
+        ?Closure $ingest = null
     ) {
+        $this->ingest = $ingest;
         $this->rawBody = $rawBody ?? static fn (): string => (string) file_get_contents('php://input');
         $this->signature = $signature ?? static fn (): ?string => isset($_SERVER['HTTP_X_HUB_SIGNATURE_256'])
             ? (string) $_SERVER['HTTP_X_HUB_SIGNATURE_256']
@@ -88,6 +91,18 @@ final class MessengerWebhookController
             error_log('[Messenger webhook] ' . $error->getMessage());
             ($this->send)('Error', 500);
             return null;
+        }
+
+        if ($this->ingest !== null) {
+            try {
+                $payload = json_decode($raw, true);
+                if (is_array($payload)) {
+                    ($this->ingest)($payload);
+                }
+            } catch (Throwable $error) {
+                // The raw event is already kept, so it can be imported again later.
+                error_log('[Messenger webhook] inbox import failed: ' . $error->getMessage());
+            }
         }
 
         ($this->send)('EVENT_RECEIVED', 200);

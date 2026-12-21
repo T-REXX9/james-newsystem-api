@@ -30,6 +30,7 @@ final class ActivityAuditSafetyNet
         'POST /api/v1/auth/login',
         'POST /api/v1/auth/logout',
         'POST /api/v1/internal-chat/conversations/{conversationKey}/read',
+        'POST /api/v1/messenger/conversations/{conversationId}/read',
         'POST /api/v1/internal-chat/conversations/{conversationKey}/typing',
         'POST /api/v1/internal-chat/messages/{messageId}/reaction',
         'POST /api/v1/notifications',
@@ -134,6 +135,7 @@ final class ActivityAuditSafetyNet
         'sms-gateway' => 'SMS',
         'server-maintenance' => 'Server Maintenance',
         'facebook-connection' => 'Facebook Connection',
+        'messenger' => 'Messenger Inbox',
     ];
 
     /** Trailing route words that name a thing being added (POST) rather than a verb. */

@@ -77,6 +77,7 @@ use App\Controllers\DailyCallQaController;
 use App\Controllers\ServerMaintenanceController;
 use App\Controllers\FacebookConnectionController;
 use App\Controllers\MessengerWebhookController;
+use App\Controllers\MessengerInboxController;
 use App\Controllers\RolePermissionController;
 use App\Services\DatabaseBackupService;
 use App\Services\AutomaticBackupSettingsStore;
@@ -91,6 +92,8 @@ use App\Services\GoogleDriveBackupClient;
 use App\Services\GoogleDriveBackupStore;
 use App\Services\FacebookConnectionStore;
 use App\Services\MessengerWebhookEventLog;
+use App\Services\MessengerEventIngestor;
+use App\Services\MessengerGraphClient;
 use App\Http\Router;
 use App\Middleware\PermissionMiddleware;
 use App\Security\TokenService;
@@ -283,6 +286,7 @@ require __DIR__ . '/Controllers/DailyCallQaController.php';
 require __DIR__ . '/Controllers/ServerMaintenanceController.php';
 require __DIR__ . '/Controllers/FacebookConnectionController.php';
 require __DIR__ . '/Controllers/MessengerWebhookController.php';
+require __DIR__ . '/Controllers/MessengerInboxController.php';
 require __DIR__ . '/Controllers/RolePermissionController.php';
 require __DIR__ . '/Controllers/CustomerDuplicateRequestController.php';
 require __DIR__ . '/Controllers/CustomerMergeController.php';
@@ -300,6 +304,9 @@ require __DIR__ . '/Services/BackupDestinationLister.php';
 require __DIR__ . '/Services/GoogleDriveBackupStore.php';
 require __DIR__ . '/Services/FacebookConnectionStore.php';
 require __DIR__ . '/Services/MessengerWebhookEventLog.php';
+require __DIR__ . '/Services/MessengerGraphClient.php';
+require __DIR__ . '/Services/MessengerEventIngestor.php';
+require __DIR__ . '/Repositories/MessengerInboxRepository.php';
 require __DIR__ . '/Services/GoogleDriveBackupClient.php';
 
 Env::load(dirname(__DIR__) . '/.env');
@@ -495,9 +502,19 @@ function app_router(): Router
     $googleDriveBackupStore = new GoogleDriveBackupStore(dirname(__DIR__) . '/storage/google-drive-backup.json');
     $facebookConnectionStore = new FacebookConnectionStore(dirname(__DIR__) . '/storage/facebook-connection.json');
     $facebookConnectionController = new FacebookConnectionController($facebookConnectionStore);
+    $messengerInboxRepository = new App\Repositories\MessengerInboxRepository($db);
+    $messengerEventIngestor = new MessengerEventIngestor($messengerInboxRepository);
     $messengerWebhookController = new MessengerWebhookController(
         $facebookConnectionStore,
-        new MessengerWebhookEventLog(dirname(__DIR__) . '/storage/messenger-webhook-events')
+        new MessengerWebhookEventLog(dirname(__DIR__) . '/storage/messenger-webhook-events'),
+        null,
+        null,
+        null,
+        static fn (array $payload): int => $messengerEventIngestor->ingest($payload)
+    );
+    $messengerInboxController = new MessengerInboxController(
+        $messengerInboxRepository,
+        new MessengerGraphClient($facebookConnectionStore)
     );
     $googleDriveBackupClient = new GoogleDriveBackupClient($googleDriveBackupStore);
     $automaticBackupRunner = new AutomaticBackupRunner(
@@ -1632,6 +1649,11 @@ function app_router(): Router
     // Messenger webhook callback (public: Meta calls it; GET checks the Verify Token, POST checks the App Secret signature)
     $router->get('/api/v1/webhooks/messenger', [$messengerWebhookController, 'verify']);
     $router->post('/api/v1/webhooks/messenger', [$messengerWebhookController, 'receive']);
+    // Messenger Inbox (System Access page "Messenger Inbox": view to read, add to reply)
+    $router->get('/api/v1/messenger/conversations', $requireActionAuth([$messengerInboxController, 'conversations'], 'Messenger Inbox', 'view'));
+    $router->get('/api/v1/messenger/conversations/{conversationId}/messages', $requireActionAuth([$messengerInboxController, 'messages'], 'Messenger Inbox', 'view'));
+    $router->post('/api/v1/messenger/conversations/{conversationId}/messages', $requireActionAuth([$messengerInboxController, 'send'], 'Messenger Inbox', 'add'));
+    $router->post('/api/v1/messenger/conversations/{conversationId}/read', $requireActionAuth([$messengerInboxController, 'markRead'], 'Messenger Inbox', 'view'));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads', $requireMasterUser([$serverMaintenanceController, 'createCorporateDumpUpload']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/chunks', $requireMasterUser([$serverMaintenanceController, 'appendCorporateDumpChunk']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/import', $requireMasterUser([$serverMaintenanceController, 'importCorporateDumpUpload']));
