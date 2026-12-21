@@ -22,7 +22,7 @@ if ($pdo instanceof \Pdo\Sqlite) {
 }
 
 $pdo->exec('CREATE TABLE tblaccount (lid INTEGER PRIMARY KEY, lfname TEXT, llname TEXT)');
-$pdo->exec('CREATE TABLE tblpatient (lsessionid TEXT, lmain_id INTEGER, lcompany TEXT, lpatient_code TEXT)');
+$pdo->exec('CREATE TABLE tblpatient (lsessionid TEXT, lmain_id INTEGER, lcompany TEXT, lpatient_code TEXT, ldeleted INTEGER DEFAULT 0)');
 $pdo->exec('CREATE TABLE tblcollection (
     lrefno TEXT PRIMARY KEY, lmain_id INTEGER, luserid INTEGER, lstatus TEXT,
     lcolection_no TEXT, lamt REAL, ldatetime TEXT
@@ -46,7 +46,7 @@ $pdo->exec('CREATE TABLE tblcollection_item_transactions (
 )');
 $pdo->exec("INSERT INTO tblcollection VALUES ('DCR-REF-1', 1, 10, 'Pending', 'DCR-1001', 100, '2026-09-26')");
 $pdo->exec("INSERT INTO tblaccount VALUES (10, 'Test', 'User')");
-$pdo->exec("INSERT INTO tblpatient VALUES ('customer-2', 1, 'Correct Customer', 'C-2')");
+$pdo->exec("INSERT INTO tblpatient VALUES ('customer-2', 1, 'Correct Customer', 'C-2', 0)");
 $pdo->exec("INSERT INTO tblcollection_item VALUES (101, 'DCR-REF-1', 1, 10, 'customer-1', 'Customer One', '', 'Cash', '', '', '2026-09-26', 100, 'Pending', '', '2026-09-26', 1, 'Posted', 'INV-1')");
 $pdo->exec("INSERT INTO tblledger (lcollection_id, lcustomerid, lmesssage, lcheck_no, lcheckdate, lremarks, lref_name) VALUES (101, 'customer-1', 'CASH', '', '2026-09-26', '', 'DCR')");
 $pdo->exec("INSERT INTO tblcollection_item_transactions (ldatetime, lcollection_refno, lcollection_itemid, ltransaction_type, ltransaction_refno, ltransaction_no, ltransaction_amount, lpaid_amt) VALUES ('2026-09-26', 'DCR-REF-1', 101, 'Invoice', 'INV-REF-1', 'INV-1', 200, 100)");
@@ -136,6 +136,38 @@ $repository->updateCollectionPaymentLine(101, $cancelPayload);
 $reversalCount = (int) $pdo->query("SELECT COUNT(*) FROM tblledger WHERE lcollection_id = 101 AND lremarks LIKE 'Cancelled - %'")->fetchColumn();
 if ($reversalCount !== 1) {
     throw new RuntimeException('FAIL: repeated cancellation created more than one ledger reversal');
+}
+
+// A bounced posted check is taken back out of the ledger once, like a cancellation.
+$pdo->exec("INSERT INTO tblcollection_item VALUES (102, 'DCR-REF-1', 1, 10, 'customer-1', 'Customer One', '', 'Check', 'PBB', '12202', '2026-09-26', 500, 'Cleared', '', '2026-09-26', 1, 'Posted', '')");
+$pdo->exec("INSERT INTO tblledger (lcollection_id, lcustomerid, lmesssage, lcheck_no, lcheckdate, lremarks, lrefno, lamt, ldatetime, lmainid, ltype, lcredit, ldebit, luserid, ldcr, lpdc, lbalance, lref_name, created_at) VALUES (102, 'customer-1', 'CHECK', 'PBB 12202', '2026-09-26', '', 'DCR-REF-1', 500, '2026-09-26', 1, 'Credit', 500, 0, 20, 'DCR-1001', 0, 0, 'DCR', '2026-09-26')");
+$netCredit = static fn (): float => (float) $pdo->query('SELECT COALESCE(SUM(lcredit), 0) FROM tblledger WHERE lcollection_id = 102')->fetchColumn();
+
+$repository->updateCollectionPaymentLine(102, ['main_id' => 1, 'user_id' => 20, 'status' => '1st Bounce', 'remarks' => 'BOUNCED CHECK']);
+if ($netCredit() !== 0.0) {
+    throw new RuntimeException('FAIL: 1st Bounce on a posted check did not reverse its ledger credit');
+}
+$bounceReversal = $pdo->query("SELECT lremarks, lcredit FROM tblledger WHERE lcollection_id = 102 AND lcredit < 0")->fetchAll(PDO::FETCH_ASSOC);
+if (count($bounceReversal) !== 1 || $bounceReversal[0]['lremarks'] !== '1st Bounce - BOUNCED CHECK') {
+    throw new RuntimeException('FAIL: 1st Bounce reversal row is missing or mislabelled');
+}
+
+foreach (['2nd Bounce', 'Cancelled'] as $laterStatus) {
+    $repository->updateCollectionPaymentLine(102, ['main_id' => 1, 'user_id' => 20, 'status' => $laterStatus, 'remarks' => 'BOUNCED CHECK']);
+    $rows = (int) $pdo->query('SELECT COUNT(*) FROM tblledger WHERE lcollection_id = 102')->fetchColumn();
+    if ($rows !== 2 || $netCredit() !== 0.0) {
+        throw new RuntimeException("FAIL: moving a bounced check to {$laterStatus} changed the ledger again");
+    }
+}
+
+$pdo->exec("UPDATE tblcollection_item SET lstatus = '1st Bounce' WHERE lid = 102");
+try {
+    $repository->updateCollectionPaymentLine(102, ['main_id' => 1, 'user_id' => 20, 'status' => 'Cleared', 'remarks' => '']);
+    throw new RuntimeException('FAIL: a bounced posted check was restored without a new payment line');
+} catch (RuntimeException $e) {
+    if (!str_contains($e->getMessage(), 'bounced posted payment cannot be restored')) {
+        throw $e;
+    }
 }
 
 echo "PASS: collection payment line edits persist customer and payment changes\n";

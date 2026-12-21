@@ -1102,9 +1102,16 @@ SQL;
             }
             $status = (string) ($payload['status'] ?? $item['lstatus']);
             $isPostedItem = (int) ($item['lpost'] ?? 0) === 1 || (string) ($item['lcollection_status'] ?? '') === 'Posted';
-            $wasCancelled = strcasecmp((string) ($item['lstatus'] ?? ''), 'Cancelled') === 0;
-            if ($isPostedItem && $wasCancelled && strcasecmp($status, 'Cancelled') !== 0) {
-                throw new RuntimeException('A cancelled posted payment cannot be restored');
+            // Cancelled and bounced checks both take the payment back out of the ledger.
+            $previousStatus = (string) ($item['lstatus'] ?? '');
+            $wasReversed = self::isReversingItemStatus($previousStatus);
+            $isReversing = self::isReversingItemStatus($status);
+            if ($isPostedItem && $wasReversed && !$isReversing) {
+                throw new RuntimeException(
+                    strcasecmp($previousStatus, 'Cancelled') === 0
+                        ? 'A cancelled posted payment cannot be restored'
+                        : 'A bounced posted payment cannot be restored. Add a new payment line when the check clears.'
+                );
             }
             $type = (string) ($payload['type'] ?? $item['ltype']);
             $bank = (string) ($payload['bank'] ?? $item['lbank']);
@@ -1131,7 +1138,7 @@ SQL;
                 ? (is_array($payload['transactions'] ?? null) ? $payload['transactions'] : [])
                 : $this->getCollectionItemTransactions($itemId);
 
-            if ($isPostedItem && strcasecmp($status, 'Cancelled') === 0 && !$wasCancelled) {
+            if ($isPostedItem && $isReversing && !$wasReversed) {
                 $stmtOriginalLedger = $pdo->prepare(
                     'SELECT * FROM tblledger WHERE lcollection_id = :item_id AND lref_name = :ref_name ORDER BY lid ASC LIMIT 1' . $lockClause
                 );
@@ -1162,7 +1169,7 @@ SQL;
                         'ldcr' => $originalLedger['ldcr'],
                         'lpdc' => -(float) ($originalLedger['lpdc'] ?? 0),
                         'lbalance' => $originalLedger['lbalance'] ?? 0,
-                        'lremarks' => 'Cancelled - ' . $remarks,
+                        'lremarks' => $status . ' - ' . $remarks,
                         'lref_name' => 'DCR',
                         'lcollection_id' => $itemId,
                         'created_at' => date('Y-m-d H:i:s'),
@@ -1193,7 +1200,7 @@ SQL;
                 'lid' => $itemId,
             ]);
 
-            if ($isPostedItem && strcasecmp($status, 'Cancelled') !== 0 && !$wasCancelled) {
+            if ($isPostedItem && !$isReversing && !$wasReversed) {
                 $absoluteAmount = abs($amount);
                 $isDebit = $amount < 0;
                 $isPostDated = $checkDate !== null && $checkDate > date('Y-m-d');
@@ -1220,7 +1227,7 @@ SQL;
                 ]);
             }
 
-            $shouldDeleteTransactions = in_array($status, ['Cancelled', '1st Bounce', '2nd Bounce'], true);
+            $shouldDeleteTransactions = $isReversing;
 
             $stmtDeleteTx = $pdo->prepare('DELETE FROM tblcollection_item_transactions WHERE lcollection_itemid = :item_id');
             $stmtDeleteTx->execute(['item_id' => $itemId]);
@@ -1559,6 +1566,11 @@ SQL;
             'type' => 'Collection',
         ]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    private static function isReversingItemStatus(string $status): bool
+    {
+        return in_array(strtolower(trim($status)), ['cancelled', '1st bounce', '2nd bounce'], true);
     }
 
     private function toDate(string $value): ?string
