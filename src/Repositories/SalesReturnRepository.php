@@ -201,6 +201,50 @@ final class SalesReturnRepository
     }
 
     /**
+     * Case 195: the part of the order's VIP and referral discount that belongs to
+     * the items on this return, by value, so the credit matches what was charged.
+     */
+    private function returnedDocumentDiscount(string $refno): float
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT ltype, linvoice_refno,
+                    (SELECT COALESCE(SUM(COALESCE(lqty, 0) * COALESCE(lprice, 0)), 0) FROM tblcredit_return_item WHERE lrefno = :item_refno) AS returned
+             FROM tblcredit_memo WHERE lrefno = :refno LIMIT 1'
+        );
+        $stmt->execute(['item_refno' => $refno, 'refno' => $refno]);
+        $return = $stmt->fetch(PDO::FETCH_ASSOC);
+        $orderRefno = trim((string) ($return['linvoice_refno'] ?? ''));
+        if ($orderRefno === '') {
+            return 0.0;
+        }
+        $type = strtoupper(trim((string) ($return['ltype'] ?? ''))) === 'OR' ? 'order_slip' : 'invoice';
+        $order = (new VipDocumentDiscountRepository($this->db))->get($type, $orderRefno);
+        $discount = $order === null ? 0.0 : $order['vip_discount_amount'] + $order['referral_discount_amount'];
+        if ($discount <= 0) {
+            return 0.0;
+        }
+        $orderTotal = $order['total_to_pay'] + $discount;
+
+        return round(min((float) $return['returned'], $orderTotal) * $discount / $orderTotal, 2);
+    }
+
+    /** Case 195: moves the return's discount from $previous to its current share. An amount typed by staff is kept. */
+    private function refreshDocumentDiscount(string $refno, float $previous): void
+    {
+        $pdo = $this->db->pdo();
+        $stmt = $pdo->prepare('SELECT COALESCE(ldiscount_amt, 0) FROM tblcredit_memo WHERE lrefno = :refno LIMIT 1');
+        $stmt->execute(['refno' => $refno]);
+        if (abs((float) $stmt->fetchColumn() - $previous) >= 0.005) {
+            return;
+        }
+        $current = $this->returnedDocumentDiscount($refno);
+        if (abs($current - $previous) >= 0.005) {
+            $pdo->prepare('UPDATE tblcredit_memo SET ldiscount_amt = :discount WHERE lrefno = :refno')
+                ->execute(['discount' => $current, 'refno' => $refno]);
+        }
+    }
+
+    /**
      * Fast lookup used by the Sales Return "With Reference" picker.
      *
      * The generic Invoice and Order Slip report searches also inspect every
@@ -654,15 +698,31 @@ SQL);
 
         $setSql = implode(', ', $sets);
         $sql = "UPDATE tblcredit_memo SET {$setSql} WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id";
-        $stmt = $this->db->pdo()->prepare($sql);
-        foreach ($params as $key => $value) {
-            if ($key === 'main_id') {
-                $stmt->bindValue($key, (int) $value, PDO::PARAM_INT);
-            } else {
-                $stmt->bindValue($key, (string) $value, PDO::PARAM_STR);
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $currentDiscount = (float) ($current['ldiscount_amt'] ?? 0);
+        $discountTyped = array_key_exists('discount_amt', $payload)
+            && abs((float) $payload['discount_amt'] - $currentDiscount) >= 0.005;
+        $pdo->beginTransaction();
+        try {
+            $discountBefore = $this->returnedDocumentDiscount($refno);
+            $stmt = $pdo->prepare($sql);
+            foreach ($params as $key => $value) {
+                if ($key === 'main_id') {
+                    $stmt->bindValue($key, (int) $value, PDO::PARAM_INT);
+                } else {
+                    $stmt->bindValue($key, (string) $value, PDO::PARAM_STR);
+                }
             }
+            $stmt->execute();
+            if (!$discountTyped) {
+                $this->refreshDocumentDiscount($refno, $discountBefore);
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
         }
-        $stmt->execute();
 
         return $this->show($mainId, $refno) ?? [];
     }
@@ -923,26 +983,35 @@ INSERT INTO tblcredit_return_item (
     :ltransaction_item_id, :ldiscount, :lremark, :created_at
 )
 SQL);
-        $insert->execute([
-            'lrefno' => $refno,
-            'litemcode' => $itemCode,
-            'lpartno' => $partNo,
-            'lbrand' => $brand,
-            'ldesc' => $description,
-            'lprice' => $price,
-            'lqty' => $qty,
-            'luser' => (string) ($payload['user_id'] ?? ''),
-            'linv_refno' => $invRefno,
-            'lunit' => $unit,
-            'llocation' => $location,
-            'loriginal_qty' => $originalQty,
-            'ltransaction_item_id' => $transactionItemId,
-            'ldiscount' => $discount,
-            'lremark' => $remark,
-            'created_at' => $createdAt,
-        ]);
-
-        $newId = (int) $pdo->lastInsertId();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $pdo->beginTransaction();
+        try {
+            $discountBefore = $this->returnedDocumentDiscount($refno);
+            $insert->execute([
+                'lrefno' => $refno,
+                'litemcode' => $itemCode,
+                'lpartno' => $partNo,
+                'lbrand' => $brand,
+                'ldesc' => $description,
+                'lprice' => $price,
+                'lqty' => $qty,
+                'luser' => (string) ($payload['user_id'] ?? ''),
+                'linv_refno' => $invRefno,
+                'lunit' => $unit,
+                'llocation' => $location,
+                'loriginal_qty' => $originalQty,
+                'ltransaction_item_id' => $transactionItemId,
+                'ldiscount' => $discount,
+                'lremark' => $remark,
+                'created_at' => $createdAt,
+            ]);
+            $newId = (int) $pdo->lastInsertId();
+            $this->refreshDocumentDiscount($refno, $discountBefore);
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
         return [
             'id' => $newId,
             'created_at' => $createdAt,
@@ -983,8 +1052,18 @@ SQL);
             throw new RuntimeException('Cannot delete item from a posted credit memo');
         }
 
-        $del = $pdo->prepare('DELETE FROM tblcredit_return_item WHERE lid = :item_id');
-        $del->execute(['item_id' => $itemId]);
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $pdo->beginTransaction();
+        try {
+            $discountBefore = $this->returnedDocumentDiscount((string) $row['lrefno']);
+            $del = $pdo->prepare('DELETE FROM tblcredit_return_item WHERE lid = :item_id');
+            $del->execute(['item_id' => $itemId]);
+            $this->refreshDocumentDiscount((string) $row['lrefno'], $discountBefore);
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
         return true;
     }
 
