@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Database;
 use App\Repositories\CustomerDatabaseRepository;
+use App\Repositories\ReferralDiscountRepository;
 use App\Support\Exceptions\HttpException;
 use PDO;
 use Throwable;
@@ -21,7 +22,9 @@ final class CustomerMergeService
      * by the current schema/codebase are executable. Never add a mapping here
      * merely because a column name looks plausible.
      *
-     * @var array<string, array{column: string, mode: string, label: string}>
+     * `also` names a second customer column in the same table.
+     *
+     * @var array<string, array{column: string, mode: string, label: string, also?: string}>
      */
     private const SUPPORTED_REFERENCES = [
         'tbldebit_memo_items' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'Debit memo items'],
@@ -73,6 +76,7 @@ final class CustomerMergeService
         'daily_call_do_not_contact_flags' => ['column' => 'contact_id', 'mode' => 'merge_dnc_flag', 'label' => 'Daily call do-not-contact flags'],
         'tblpatient_stars' => ['column' => 'lsessionid', 'mode' => 'merge_star', 'label' => 'Customer star'],
         'tblvip_document_discount' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'VIP document discounts'],
+        'customer_referrals' => ['column' => 'referrer_customer_id', 'also' => 'referred_customer_id', 'mode' => 'merge_referrals', 'label' => 'Customer referrals'],
         'tlbCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
         // Some installations corrected the legacy table-name typo.
         'tblCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
@@ -807,6 +811,10 @@ final class CustomerMergeService
             $delete->execute(['main_id' => $mainId, 'source' => (string) $duplicate['lsessionid']]);
             return 1;
         }
+        if ($mode === 'merge_referrals') {
+            return (new ReferralDiscountRepository($this->db))
+                ->mergeCustomers($mainId, (string) $survivor['lsessionid'], (string) $duplicate['lsessionid']);
+        }
         if ($mode === 'merge_star') {
             // One star row per customer: keep the star if either customer had it.
             $pdo = $this->db->pdo();
@@ -1170,6 +1178,9 @@ final class CustomerMergeService
         $supportedKeys = [];
         foreach (self::SUPPORTED_REFERENCES as $table => $reference) {
             $supportedKeys[$table . '.' . $reference['column']] = true;
+            if (isset($reference['also'])) {
+                $supportedKeys[$table . '.' . $reference['also']] = true;
+            }
             if (!$this->tableExists($table) || !$this->columnExists($table, $reference['column'])) {
                 continue;
             }
@@ -1183,6 +1194,12 @@ final class CustomerMergeService
             $targetValue = $reference['mode'] === 'patient_lid' ? (string) $survivor['lid'] : $survivorId;
             $rows = $this->countReferenceRows(['table' => $table, 'column' => $reference['column'], 'mode' => $reference['mode'], 'scope_column' => $scopeColumn], $duplicateId, $mainId, (int) $duplicate['lid']);
             $entries[] = ['table' => $table, 'column' => $reference['column'], 'mode' => $reference['mode'], 'scope_column' => $scopeColumn, 'label' => $reference['label'], 'source_value' => $sourceValue, 'target_value' => $targetValue, 'rows_found' => $rows, 'supported' => true, 'status' => 'supported'];
+            if ($reference['mode'] === 'merge_referrals' && $rows > 0) {
+                $referralBlocker = (new ReferralDiscountRepository($this->db))->mergeBlocker($mainId, $survivorId, $duplicateId);
+                if ($referralBlocker !== null) {
+                    $blocking[] = $referralBlocker;
+                }
+            }
         }
         foreach (self::BLOCKED_REFERENCES as $table => $reference) {
             if (!$this->tableExists($table) || !$this->columnExists($table, $reference['column'])) {
@@ -1247,6 +1264,9 @@ final class CustomerMergeService
         if ($mode === 'json_contact') {
             $where = "JSON_VALID(`{$column}`) AND JSON_UNQUOTE(JSON_EXTRACT(`{$column}`, '$.contact_id')) = :source";
             $params = ['source' => $duplicateId];
+        } elseif ($mode === 'merge_referrals') {
+            $where = "(`{$column}` = :source OR `referred_customer_id` = :referred_source)";
+            $params = ['source' => $duplicateId, 'referred_source' => $duplicateId];
         } elseif ($mode === 'session_or_lid') {
             $where = "`{$column}` IN (:session_source, :lid_source)";
             $params = ['session_source' => $duplicateId, 'lid_source' => (string) ($duplicateLid ?? 0)];

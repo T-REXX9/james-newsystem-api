@@ -256,6 +256,87 @@ final class ReferralDiscountRepository
         }
     }
 
+    /** Why these two customers' referrals cannot be merged, or null when they can. */
+    public function mergeBlocker(int $mainId, string $survivorId, string $duplicateId): ?string
+    {
+        return $this->planMerge($mainId, $survivorId, $duplicateId)['blocker'];
+    }
+
+    /**
+     * Moves the duplicate customer's referrals (made and received) to the surviving
+     * customer. Runs inside the merge transaction.
+     *
+     * @return int referral rows of the duplicate that were moved or removed
+     */
+    public function mergeCustomers(int $mainId, string $survivorId, string $duplicateId): int
+    {
+        $plan = $this->planMerge($mainId, $survivorId, $duplicateId, true);
+        if ($plan['blocker'] !== null) {
+            throw new RuntimeException($plan['blocker']);
+        }
+        $pdo = $this->db->pdo();
+        $delete = $pdo->prepare('DELETE FROM customer_referrals WHERE main_id = :main_id AND id = :id');
+        foreach ($plan['remove'] as $id) {
+            $delete->execute(['main_id' => $mainId, 'id' => $id]);
+        }
+        foreach (['referrer_customer_id', 'referred_customer_id'] as $column) {
+            $pdo->prepare("UPDATE customer_referrals SET {$column} = :survivor WHERE main_id = :main_id AND {$column} = :duplicate")
+                ->execute(['survivor' => $survivorId, 'main_id' => $mainId, 'duplicate' => $duplicateId]);
+        }
+        return $plan['duplicate_rows'];
+    }
+
+    /**
+     * A customer can be referred only once, and never by themselves. When the merge
+     * would break that, keep the referral already used on a document, else the first
+     * one noted. Two used referrals cannot both be kept, so that merge is stopped.
+     *
+     * @return array{remove:list<int>,duplicate_rows:int,blocker:string|null}
+     */
+    private function planMerge(int $mainId, string $survivorId, string $duplicateId, bool $lock = false): array
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT id, referrer_customer_id, referred_customer_id FROM customer_referrals
+             WHERE main_id = :main_id
+               AND (referrer_customer_id IN (:survivor, :duplicate) OR referred_customer_id IN (:survivor_2, :duplicate_2))
+             ORDER BY id' . ($lock ? ' FOR UPDATE' : '')
+        );
+        $stmt->execute([
+            'main_id' => $mainId,
+            'survivor' => $survivorId, 'duplicate' => $duplicateId,
+            'survivor_2' => $survivorId, 'duplicate_2' => $duplicateId,
+        ]);
+        $pair = [$survivorId, $duplicateId];
+        $duplicateRows = 0;
+        $remove = [];
+        $usedReceived = [];
+        $unusedReceived = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $id = (int) $row['id'];
+            $referrer = (string) $row['referrer_customer_id'];
+            $referred = (string) $row['referred_customer_id'];
+            $duplicateRows += in_array($duplicateId, [$referrer, $referred], true) ? 1 : 0;
+            if (!in_array($referred, $pair, true)) {
+                continue;
+            }
+            if ($this->activeUsage($mainId, $id) !== null) {
+                $usedReceived[] = $id;
+            } elseif (in_array($referrer, $pair, true)) {
+                $remove[] = $id;
+            } else {
+                $unusedReceived[] = $id;
+            }
+        }
+        $blocker = count($usedReceived) > 1
+            ? 'Both customers were noted as referred, and both referral discounts were already used on a Sales Order, Order Slip or Invoice, so they cannot be merged.'
+            : null;
+        return [
+            'remove' => array_merge($remove, $usedReceived !== [] ? $unusedReceived : array_slice($unusedReceived, 1)),
+            'duplicate_rows' => $duplicateRows,
+            'blocker' => $blocker,
+        ];
+    }
+
     /**
      * Can this referral be newly applied to a document of $customerId today?
      * Requires the program to be on, the referral earned, not expired, not used.
