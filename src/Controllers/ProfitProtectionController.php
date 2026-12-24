@@ -37,7 +37,7 @@ final class ProfitProtectionController
             'allow_override' => $body['allow_override'] ?? $current['allow_override'],
         ];
 
-        $userId = (int) ($body['user_id'] ?? 0);
+        $userId = (int) ($body['__auth_claims']['sub'] ?? 0);
         return $this->repo->setThresholdConfig($mainId, $userId, $config);
     }
 
@@ -68,12 +68,10 @@ final class ProfitProtectionController
             throw new HttpException(422, 'item_id is required');
         }
 
-        $approvedBy = trim((string) ($body['approved_by'] ?? ''));
-        if ($approvedBy === '' && isset($body['user_id'])) {
-            $approvedBy = trim((string) $body['user_id']);
-        }
-        if ($approvedBy === '') {
-            throw new HttpException(422, 'approved_by is required');
+        // Always the signed-in user, never a name sent by the browser.
+        $approvedBy = (string) (int) ($body['__auth_claims']['sub'] ?? 0);
+        if ($approvedBy === '0') {
+            throw new HttpException(401, 'A signed-in user is required');
         }
 
         $body['approved_by'] = $approvedBy;
@@ -130,12 +128,10 @@ final class ProfitProtectionController
             throw new HttpException(422, 'override_type, entity_type, and entity_id are required');
         }
 
-        $performedBy = trim((string) ($body['performed_by'] ?? ''));
-        if ($performedBy === '' && isset($body['user_id'])) {
-            $performedBy = trim((string) $body['user_id']);
-        }
-        if ($performedBy === '') {
-            throw new HttpException(422, 'performed_by is required');
+        // Always the signed-in user, never a name sent by the browser.
+        $performedBy = (string) (int) ($body['__auth_claims']['sub'] ?? 0);
+        if ($performedBy === '0') {
+            throw new HttpException(401, 'A signed-in user is required');
         }
 
         $body['performed_by'] = $performedBy;

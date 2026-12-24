@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DiscountTrail;
 use PDO;
 use RuntimeException;
 
@@ -58,7 +59,54 @@ final class LoyaltyDiscountRepository
         if (file_put_contents($tmp, $json) === false) {
             throw new RuntimeException('Failed to write loyalty discount rules');
         }
-        rename($tmp, $this->storePath);
+        if (!rename($tmp, $this->storePath)) {
+            throw new RuntimeException('Failed to write loyalty discount rules');
+        }
+    }
+
+    /**
+     * The rules live in a file, so the audit entry is written first and only
+     * committed once the file is saved: no rule can change unrecorded.
+     *
+     * @param array<int, array<string, mixed>> $rules
+     * @param array<string, mixed>|null $was
+     * @param array<string, mixed>|null $is
+     */
+    private function saveRecorded(int $mainId, array $rules, string $verb, ?array $was, ?array $is): void
+    {
+        $text = static fn(?array $rule): string => $rule === null ? 'None' : sprintf(
+            '%s%% from PHP %s, %s',
+            rtrim(rtrim(number_format((float) ($rule['discount_percentage'] ?? 0), 2, '.', ''), '0'), '.'),
+            number_format((float) ($rule['min_purchase_amount'] ?? 0), 2),
+            !empty($rule['is_active']) ? 'on' : 'off'
+        );
+        $detail = static fn(?array $rule): string => $rule === null ? '' : implode(', ', array_filter([
+            (string) ($rule['name'] ?? ''),
+            str_replace('_', ' ', (string) ($rule['discount_type'] ?? '')),
+            str_replace('_', ' ', (string) ($rule['evaluation_period'] ?? '')),
+            trim((string) ($rule['start_date'] ?? '') . ' ' . (string) ($rule['end_date'] ?? '')),
+            implode(', ', array_map('strval', (array) ($rule['target_customer_names'] ?? []))),
+            'priority ' . (int) ($rule['priority'] ?? 0),
+        ]));
+        $old = $text($was);
+        $new = $text($is);
+        $change = $detail($was) === $detail($is) ? '' : ($was === null ? $detail($is) : 'Before: ' . $detail($was) . '. After: ' . $detail($is)) . '.';
+        if ($old === $new && $change !== '') {
+            $new .= ' (details changed)';
+        }
+
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            (new DiscountTrail($this->db, $mainId))->setting(
+                'Loyalty Discount', 'Discount Rule ' . $verb, (string) (($is ?? $was)['name'] ?? 'Loyalty rule'), $old, $new, $change
+            );
+            $this->saveRules($rules);
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
     }
 
     private function generateId(): string
@@ -109,7 +157,7 @@ final class LoyaltyDiscountRepository
      * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public function createRule(array $data): array
+    public function createRule(array $data, int $mainId = 0): array
     {
         $rules = $this->loadRules();
         $now = date('c');
@@ -141,7 +189,7 @@ final class LoyaltyDiscountRepository
         ];
 
         $rules[] = $rule;
-        $this->saveRules($rules);
+        $this->saveRecorded($mainId, $rules, 'Added', null, $rule);
 
         return $rule;
     }
@@ -149,7 +197,7 @@ final class LoyaltyDiscountRepository
     /**
      * @param array<string, mixed> $data
      */
-    public function updateRule(string $id, array $data): ?array
+    public function updateRule(string $id, array $data, int $mainId = 0): ?array
     {
         $rules = $this->loadRules();
         $found = false;
@@ -158,6 +206,7 @@ final class LoyaltyDiscountRepository
 
         foreach ($rules as &$rule) {
             if (($rule['id'] ?? '') === $id && empty($rule['is_deleted'])) {
+                $previous = $rule;
                 foreach ($editable as $field) {
                     if (array_key_exists($field, $data)) {
                         $rule[$field] = $data[$field];
@@ -175,17 +224,18 @@ final class LoyaltyDiscountRepository
             return null;
         }
 
-        $this->saveRules($rules);
+        $this->saveRecorded($mainId, $rules, 'Changed', $previous, $updated);
         return $updated;
     }
 
-    public function deleteRule(string $id): bool
+    public function deleteRule(string $id, int $mainId = 0): bool
     {
         $rules = $this->loadRules();
         $found = false;
 
         foreach ($rules as &$rule) {
             if (($rule['id'] ?? '') === $id && empty($rule['is_deleted'])) {
+                $previous = $rule;
                 $rule['is_deleted'] = true;
                 $rule['deleted_at'] = date('c');
                 $rule['is_active'] = false;
@@ -200,13 +250,13 @@ final class LoyaltyDiscountRepository
             return false;
         }
 
-        $this->saveRules($rules);
+        $this->saveRecorded($mainId, $rules, 'Removed', $previous, null);
         return true;
     }
 
-    public function updateStatus(string $id, bool $isActive): ?array
+    public function updateStatus(string $id, bool $isActive, int $mainId = 0): ?array
     {
-        return $this->updateRule($id, ['is_active' => $isActive]);
+        return $this->updateRule($id, ['is_active' => $isActive], $mainId);
     }
 
     // ========================================================================

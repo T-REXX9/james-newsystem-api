@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use App\Support\CustomerLedgerCalculator;
 use App\Support\PhoneNumberNormalizer;
 use App\Support\RecordImageValidator;
@@ -984,6 +985,8 @@ SQL;
                 && strcasecmp(trim($insertParams['verification']), 'Verified') === 0) {
                 $audit->write($mainId, $userId, 'Daily Call Monitoring Dashboard', 'Verify Prospect', $sessionId);
             }
+            $trail = new DiscountTrail($this->db, $mainId, $userId);
+            $trail->customerCodesChanged(null, $trail->customerCodes($sessionId));
             $customer = $this->getCustomer($mainId, $sessionId) ?? [];
             if ($ownsTransaction) {
                 $pdo->commit();
@@ -1735,6 +1738,51 @@ SQL;
      */
     public function updateCustomer(int $mainId, string $sessionId, array $payload): ?array
     {
+        $save = fn(): ?array => $this->saveCustomer($mainId, $sessionId, $payload);
+        if (!array_key_exists('price_group', $payload) && !array_key_exists('discount_code', $payload)) {
+            return $save();
+        }
+        return $this->withCodesRecorded($mainId, [$sessionId], (int) ($payload['user_id'] ?? 0), $save);
+    }
+
+    /**
+     * A customer's price code and discount code lead to lower prices, so a change
+     * is saved together with its audit entry or not at all.
+     *
+     * @param list<string> $sessionIds
+     */
+    private function withCodesRecorded(int $mainId, array $sessionIds, int $userId, callable $save): mixed
+    {
+        $pdo = $this->db->pdo();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $this->ensureAssignmentHistoryTable();
+            $pdo->beginTransaction();
+        }
+        try {
+            $trail = new DiscountTrail($this->db, $mainId, $userId);
+            $before = [];
+            foreach ($sessionIds as $sessionId) {
+                $before[(string) $sessionId] = $trail->customerCodes((string) $sessionId);
+            }
+            $result = $save();
+            foreach ($before as $sessionId => $codes) {
+                $trail->customerCodesChanged($codes, $trail->customerCodes((string) $sessionId));
+            }
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return $result;
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    private function saveCustomer(int $mainId, string $sessionId, array $payload): ?array
+    {
         $existing = $this->getCustomer($mainId, $sessionId);
         if ($existing === null) {
             return null;
@@ -2004,6 +2052,16 @@ SQL;
     }
 
     public function bulkUpdateCustomers(int $mainId, array $sessionIds, array $payload): array
+    {
+        $save = fn(): array => $this->saveCustomersInBulk($mainId, $sessionIds, $payload);
+        if (!array_key_exists('price_group', $payload) && !array_key_exists('discount_code', $payload)) {
+            return $save();
+        }
+        $ids = array_values(array_unique(array_filter(array_map(static fn($id): string => trim((string) $id), $sessionIds))));
+        return $this->withCodesRecorded($mainId, $ids, (int) ($payload['user_id'] ?? 0), $save);
+    }
+
+    private function saveCustomersInBulk(int $mainId, array $sessionIds, array $payload): array
     {
         $normalizedSessionIds = array_values(array_unique(array_filter(array_map(
             static fn ($sessionId): string => trim((string) $sessionId),

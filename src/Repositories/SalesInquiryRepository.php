@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Repositories\NotificationsRepository;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\SalesDocumentDateCascade;
 use App\Support\SalesInquiryNoSaleReasonStore;
@@ -387,6 +388,7 @@ SQL;
         $record['no_sale_reason'] = $noSale['reason'] ?? '';
         $record['no_sale_reason_note'] = $noSale['note'] ?? '';
 
+        $record['discount_remarks'] = DiscountTrail::remarksOf($this->db, $mainId, 'sales_inquiry', $inquiryRefno);
         $record['items'] = $this->listItems($inquiryRefno);
         $record['item_count'] = count($record['items']);
         $record['grand_total'] = array_reduce(
@@ -433,6 +435,7 @@ SQL;
                 throw new RuntimeException('VIP discount can only be rechecked before the inquiry is converted to a sales document');
             }
 
+            $trail = (new DiscountTrail($this->db, $mainId))->watch('sales_inquiry', $inquiryRefno);
             $vipRepository = new VipDocumentDiscountRepository($this->db);
             $payload = $this->resolveVipPayloadForInquiry($mainId, $inquiryRefno, $inquiry);
             $vipRepository->upsertFromPayload(
@@ -444,6 +447,7 @@ SQL;
                 (float) ($inquiry['grand_total'] ?? 0),
                 $payload
             );
+            $trail->close();
             $pdo->commit();
 
             return $this->getInquiry($mainId, $inquiryRefno) ?? throw new RuntimeException('Sales inquiry not found after VIP recheck');
@@ -527,12 +531,15 @@ SQL;
         $this->assertInvoiceItemLimit($customer, $items);
 
         $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
             $inquiryRefno = trim((string) ($payload['inquiry_refno'] ?? ''));
             if ($inquiryRefno === '') {
                 $inquiryRefno = $this->generateInquiryRefno();
             }
+
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('sales_inquiry', $inquiryRefno);
 
             $inquiryNo = trim((string) ($payload['inquiry_no'] ?? ''));
             if ($inquiryNo === '') {
@@ -589,9 +596,10 @@ SQL;
 
             $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Inquiry', 'Create', $inquiryRefno);
-            $pdo->commit();
             $created = $this->getInquiry($mainId, $inquiryRefno) ?? [];
             $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $created, self::discountTogglesFromPayload($payload));
+            $trail->close();
+            $pdo->commit();
             return $this->getInquiry($mainId, $inquiryRefno) ?? $created;
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -636,6 +644,10 @@ SQL;
             if (!$confirmation->fetchColumn()) throw new RuntimeException('Only a confirmed inquiry can be replaced');
 
             $inquiryRefno = trim((string) ($payload['inquiry_refno'] ?? '')) ?: $this->generateInquiryRefno();
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))
+                ->watch('sales_inquiry', $sourceRefno)
+                ->watch('sales_inquiry', $inquiryRefno)
+                ->copiedFrom('sales_inquiry', $inquiryRefno, 'sales_inquiry', $sourceRefno);
             $inquiryNo = $this->generateInquiryNumber($pdo);
             $salesDate = $this->normalizeDate((string) ($payload['sales_date'] ?? date('Y-m-d')));
             $salesTime = $this->normalizeTime((string) ($payload['sales_time'] ?? date('H:i:s')));
@@ -676,6 +688,7 @@ SQL;
             $pdo->prepare('UPDATE tblvip_document_discount SET lapplied = 0, ldiscount_amount = 0, ltotal_to_pay = :total WHERE lmain_id = :main_id AND ldocument_type = "sales_inquiry" AND ldocument_refno = :source_ref AND ltier = "silver" AND lapplied = 1')
                 ->execute(['total' => $sourceTotal, 'main_id' => $mainId, 'source_ref' => $sourceRefno]);
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Inquiry', 'Replace', $inquiryRefno, '', $sourceRefno, $inquiryRefno);
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -761,6 +774,10 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $actorId))->watch('sales_inquiry', $inquiryRefno);
+            if (array_key_exists('referral_id', $payload)) {
+                $trail->setByStaff('referral');
+            }
             $stmt = $pdo->prepare(
                 'UPDATE tblinquiry
                  SET
@@ -836,6 +853,16 @@ SQL;
             $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
             $auditUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
             (new AuditTrailWriter($pdo))->write($mainId, $auditUserId, 'Sales Inquiry', 'Update', $inquiryRefno);
+            // Save the discount and its record together with the inquiry.
+            $updated = $this->getInquiry($mainId, $inquiryRefno);
+            if ($updated !== null) {
+                $toggles = self::discountTogglesFromPayload($payload);
+                $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated, $toggles);
+                if ($toggles !== []) {
+                    $this->syncVipToLinkedSalesOrder($mainId, $inquiryRefno, $updated);
+                }
+            }
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -844,16 +871,7 @@ SQL;
             throw $e;
         }
 
-        $updated = $this->getInquiry($mainId, $inquiryRefno);
-        if ($updated !== null) {
-            $toggles = self::discountTogglesFromPayload($payload);
-            $this->persistResolvedVipForInquiry($mainId, $inquiryRefno, $updated, $toggles);
-            if ($toggles !== []) {
-                $this->syncVipToLinkedSalesOrder($mainId, $inquiryRefno, $updated);
-            }
-            $updated = $this->getInquiry($mainId, $inquiryRefno) ?? $updated;
-        }
-        return $updated;
+        return $this->getInquiry($mainId, $inquiryRefno) ?? $updated;
     }
 
     /**
@@ -976,6 +994,7 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $actorId))->watch('sales_inquiry', $inquiryRefno);
             $stmt = $pdo->prepare(
                 'UPDATE tblinquiry
                  SET IsCancel = 1, lsubmitstat = "Cancelled"
@@ -1006,6 +1025,7 @@ SQL;
                 $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
             }
 
+            $trail->close();
             $pdo->commit();
             return $updated;
         } catch (\Throwable $e) {
@@ -1032,6 +1052,7 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $actorId))->watch('sales_inquiry', $inquiryRefno);
             $this->insertItem(
                 $pdo,
                 $inquiryRefno,
@@ -1042,6 +1063,7 @@ SQL;
             $itemId = (int) $pdo->lastInsertId();
             $this->syncLinkedSalesOrderFromInquiry($pdo, $mainId, $inquiryRefno, false, true);
             $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -1127,12 +1149,14 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $actorId))->watch('sales_inquiry', (string) ($existing['inquiry_refno'] ?? ''));
             $sql = 'UPDATE tblinquiry_item SET ' . implode(', ', $fields) . ' WHERE lid = :item_id';
             $stmt = $pdo->prepare($sql);
             $stmt->execute($params);
             $inquiryRefno = (string) ($existing['inquiry_refno'] ?? '');
             $this->syncLinkedSalesOrderFromInquiry($pdo, $mainId, $inquiryRefno, false, true);
             $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -1155,6 +1179,7 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $actorId))->watch('sales_inquiry', (string) ($existing['inquiry_refno'] ?? ''));
             $stmt = $pdo->prepare('DELETE FROM tblinquiry_item WHERE lid = :item_id');
             $stmt->execute(['item_id' => $itemId]);
             $deleted = $stmt->rowCount() > 0;
@@ -1163,6 +1188,7 @@ SQL;
                 $this->syncLinkedSalesOrderFromInquiry($pdo, $mainId, $inquiryRefno, false, true);
                 $this->syncInquiryInventoryLogs($pdo, $mainId, $inquiryRefno);
             }
+            $trail->close();
             $pdo->commit();
             return $deleted;
         } catch (\Throwable $e) {
@@ -1201,17 +1227,29 @@ SQL;
             if ($existing !== null) {
                 $vipRepository = new VipDocumentDiscountRepository($this->db);
                 if ($vipRepository->get('sales_order', $existingLinkedRef) === null) {
-                    $this->ensureInquiryVipDiscount($mainId, $inquiryRefno, $inquiry, $vipRepository);
-                    $vipRepository->copyTo(
-                        $mainId,
-                        'sales_inquiry',
-                        $inquiryRefno,
-                        'sales_order',
-                        $existingLinkedRef,
-                        (string) ($inquiry['contact_id'] ?? ''),
-                        (string) ($inquiry['sales_date'] ?? ''),
-                        (float) ($existing['summary']['grand_total'] ?? $inquiry['grand_total'] ?? 0)
-                    );
+                    $pdo = $this->db->pdo();
+                    $pdo->beginTransaction();
+                    try {
+                        $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('sales_inquiry', $inquiryRefno);
+                        $this->ensureInquiryVipDiscount($mainId, $inquiryRefno, $inquiry, $vipRepository);
+                        $vipRepository->copyTo(
+                            $mainId,
+                            'sales_inquiry',
+                            $inquiryRefno,
+                            'sales_order',
+                            $existingLinkedRef,
+                            (string) ($inquiry['contact_id'] ?? ''),
+                            (string) ($inquiry['sales_date'] ?? ''),
+                            (float) ($existing['summary']['grand_total'] ?? $inquiry['grand_total'] ?? 0)
+                        );
+                        $trail->close();
+                        $pdo->commit();
+                    } catch (\Throwable $e) {
+                        if ($pdo->inTransaction()) {
+                            $pdo->rollBack();
+                        }
+                        throw $e;
+                    }
                     $existing = $salesRepo->getSalesOrder($mainId, $existingLinkedRef) ?? $existing;
                 }
                 return $existing;
@@ -1239,6 +1277,7 @@ SQL;
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('sales_inquiry', $inquiryRefno);
             $salesRefno = date('YmdHis') . random_int(10000, 99999);
             $salesNo = $this->generateSalesNumber($pdo);
             $salesDate = $this->normalizeDate((string) ($inquiry['sales_date'] ?? date('Y-m-d')));
@@ -1369,6 +1408,7 @@ SQL;
                 $approvedGrandTotal
             );
 
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();

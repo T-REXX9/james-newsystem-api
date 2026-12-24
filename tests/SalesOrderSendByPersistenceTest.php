@@ -43,9 +43,11 @@ $pdo->exec('CREATE TABLE tbltransaction (
     linquiry_refno TEXT, linquiry_no TEXT, ldr_refno TEXT, ldr_no TEXT,
     invoice_refno TEXT, invoice_no TEXT, lurgency TEXT, lurgency_date TEXT, IsInquiry INTEGER
 )');
-$pdo->exec('CREATE TABLE tbltransaction_item (lid INTEGER PRIMARY KEY AUTOINCREMENT, lrefno TEXT, litemid TEXT, linv_refno TEXT, lpartno TEXT, litemcode TEXT, ldesc TEXT, llocation TEXT, lqty REAL, lprice REAL, lremark TEXT, lbrand TEXT, lcancel INTEGER)');
+$pdo->exec('CREATE TABLE tbltransaction_item (lid INTEGER PRIMARY KEY AUTOINCREMENT, lrefno TEXT, litemid TEXT, linv_refno TEXT, litem_refno TEXT, lpartno TEXT, litemcode TEXT, ldesc TEXT, llocation TEXT, lqty REAL, lprice REAL, lremark TEXT, lbrand TEXT, lcancel INTEGER)');
 $pdo->exec('CREATE TABLE tblaccount (lid INTEGER PRIMARY KEY, lfname TEXT, llname TEXT, lstatus INTEGER)');
 $pdo->exec('CREATE TABLE tblpatient (lid INTEGER PRIMARY KEY, lmain_id INTEGER, lsessionid TEXT, lfname TEXT, llname TEXT, lcompany TEXT, ldelivery_address TEXT, lprice_group TEXT, lcredit TEXT, lterms TEXT, lsales_person TEXT, lcity TEXT, ltransaction_type TEXT, ldeleted INTEGER)');
+$pdo->exec('CREATE TABLE tbldelivery_receipt (lrefno TEXT, lmain_id TEXT, lsales_refno TEXT)');
+$pdo->exec('CREATE TABLE tblinvoice_list (lrefno TEXT, lmain_id TEXT, lsales_refno TEXT)');
 $pdo->exec('CREATE TABLE tblnumber_generator (lid INTEGER PRIMARY KEY AUTOINCREMENT, ltransaction_type TEXT, lmax_no INTEGER)');
 $pdo->exec('CREATE TABLE tblapprover_assignment (lid INTEGER PRIMARY KEY, lmain_id INTEGER, luser_id INTEGER, ldocument_type TEXT)');
 $pdo->exec('CREATE TABLE tblvip_document_discount (

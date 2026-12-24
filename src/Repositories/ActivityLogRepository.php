@@ -43,12 +43,14 @@ final class ActivityLogRepository
             $params['search_page'] = $searchValue;
             $params['search_action'] = $searchValue;
             $params['search_refno'] = $searchValue;
+            $params['search_reason'] = $searchValue;
             $params['search_first_name'] = $searchValue;
             $params['search_last_name'] = $searchValue;
             $where[] = '(
                 COALESCE(log.lpage, "") LIKE :search_page OR
                 COALESCE(log.laction, "") LIKE :search_action OR
                 COALESCE(log.lrefno, "") LIKE :search_refno OR
+                COALESCE(log.lreason, "") LIKE :search_reason OR
                 COALESCE(acc.lfname, "") LIKE :search_first_name OR
                 COALESCE(acc.llname, "") LIKE :search_last_name
             )';

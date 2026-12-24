@@ -226,6 +226,17 @@ final class AuthRepository
         return $rights;
     }
 
+    /**
+     * True when System Access grants this account the page: the page itself, its
+     * whole module, or every page. Same rule the menu and router use.
+     */
+    public function hasPageGrant(int $userId, string $pageId, string $moduleId): bool
+    {
+        $user = $userId > 0 ? $this->findUserById($userId) : null;
+        return $user !== null
+            && array_intersect(['*', $moduleId, $pageId], $this->getDerivedAccessRights($user)) !== [];
+    }
+
     public function getRoleName(int $groupId): ?string
     {
         if ($groupId <= 0) {

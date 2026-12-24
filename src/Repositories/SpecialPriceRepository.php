@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DiscountTrail;
 use PDO;
 use RuntimeException;
 
@@ -252,6 +253,11 @@ SQL
      */
     public function createSpecialPrice(int $mainId, array $payload): array
     {
+        return $this->recorded($mainId, trim((string) ($payload['item_session'] ?? '')), 'Added', fn() => $this->saveCreateSpecialPrice($mainId, $payload));
+    }
+
+    private function saveCreateSpecialPrice(int $mainId, array $payload): array
+    {
         $itemSession = trim((string) ($payload['item_session'] ?? ''));
         $type = trim((string) ($payload['type'] ?? ''));
         $amount = $payload['amount'] ?? null;
@@ -349,6 +355,11 @@ SQL
      */
     public function updateSpecialPrice(int $mainId, string $refno, array $payload): ?array
     {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveUpdateSpecialPrice($mainId, $refno, $payload));
+    }
+
+    private function saveUpdateSpecialPrice(int $mainId, string $refno, array $payload): ?array
+    {
         $existing = $this->getSpecialPrice($mainId, $refno);
         if ($existing === null) {
             return null;
@@ -385,6 +396,11 @@ SQL
 
     public function deleteSpecialPrice(int $mainId, string $refno): bool
     {
+        return $this->recorded($mainId, $refno, 'Removed', fn() => $this->saveDeleteSpecialPrice($mainId, $refno));
+    }
+
+    private function saveDeleteSpecialPrice(int $mainId, string $refno): bool
+    {
         $stmt = $this->db->pdo()->prepare(
             <<<SQL
 DELETE tblspecial_price
@@ -407,6 +423,11 @@ SQL
      * @return array<string, mixed>
      */
     public function addCustomer(int $mainId, string $refno, string $patientRefno): array
+    {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveAddCustomer($mainId, $refno, $patientRefno));
+    }
+
+    private function saveAddCustomer(int $mainId, string $refno, string $patientRefno): array
     {
         $base = $this->getSpecialPrice($mainId, $refno);
         if ($base === null) {
@@ -491,6 +512,11 @@ SQL
 
     public function removeCustomer(int $mainId, string $refno, string $patientRefno): bool
     {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveRemoveCustomer($mainId, $refno, $patientRefno));
+    }
+
+    private function saveRemoveCustomer(int $mainId, string $refno, string $patientRefno): bool
+    {
         $stmt = $this->db->pdo()->prepare(
             <<<SQL
 DELETE tblspecial_price
@@ -523,6 +549,11 @@ SQL
      * @return array<string, mixed>
      */
     public function addArea(int $mainId, string $refno, string $areaCode): array
+    {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveAddArea($mainId, $refno, $areaCode));
+    }
+
+    private function saveAddArea(int $mainId, string $refno, string $areaCode): array
     {
         $base = $this->getSpecialPrice($mainId, $refno);
         if ($base === null) {
@@ -607,6 +638,11 @@ SQL
 
     public function removeArea(int $mainId, string $refno, string $areaCode): bool
     {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveRemoveArea($mainId, $refno, $areaCode));
+    }
+
+    private function saveRemoveArea(int $mainId, string $refno, string $areaCode): bool
+    {
         $stmt = $this->db->pdo()->prepare(
             <<<SQL
 DELETE tblspecial_price
@@ -639,6 +675,11 @@ SQL
      * @return array<string, mixed>
      */
     public function addCategory(int $mainId, string $refno, string $categoryId): array
+    {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveAddCategory($mainId, $refno, $categoryId));
+    }
+
+    private function saveAddCategory(int $mainId, string $refno, string $categoryId): array
     {
         $base = $this->getSpecialPrice($mainId, $refno);
         if ($base === null) {
@@ -722,6 +763,11 @@ SQL
     }
 
     public function removeCategory(int $mainId, string $refno, string $categoryId): bool
+    {
+        return $this->recorded($mainId, $refno, 'Changed', fn() => $this->saveRemoveCategory($mainId, $refno, $categoryId));
+    }
+
+    private function saveRemoveCategory(int $mainId, string $refno, string $categoryId): bool
     {
         $stmt = $this->db->pdo()->prepare(
             <<<SQL
@@ -1075,5 +1121,38 @@ SQL
         ]);
 
         return $stmt->fetchColumn() !== false;
+    }
+
+    /** Save a special price together with its audit entry; neither is kept without the other. */
+    private function recorded(int $mainId, string $refno, string $verb, callable $save): mixed
+    {
+        $pdo = $this->db->pdo();
+        $names = static function (?array $price): string {
+            $all = [...array_column($price['customers'] ?? [], 'company'), ...array_column($price['areas'] ?? [], 'area_name'), ...array_column($price['categories'] ?? [], 'name')];
+            sort($all);
+            return $all !== [] ? implode(', ', $all) : 'nobody yet';
+        };
+        $text = static fn(?array $price): string => $price === null ? 'None'
+            : trim($price['type'] . ' ' . number_format((float) $price['amount'], 2));
+        $pdo->beginTransaction();
+        try {
+            $before = $this->getSpecialPrice($mainId, $refno);
+            $result = $save();
+            $after = $this->getSpecialPrice($mainId, $refno);
+            $old = $text($before);
+            $new = $text($after);
+            $detail = 'For: ' . $names($after ?? $before) . '.';
+            if ($before !== null && $after !== null && $names($before) !== $names($after)) {
+                $new .= ' (who gets it changed)';
+                $detail = 'Before: ' . $names($before) . '. After: ' . $names($after) . '.';
+            }
+            $item = ($after ?? $before)['item_code'] ?? '';
+            (new DiscountTrail($this->db, $mainId))->setting('Special Prices', 'Special Price ' . $verb, $item !== '' ? $item : 'Special price', $old, $new, $detail);
+            $pdo->commit();
+            return $result;
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
     }
 }

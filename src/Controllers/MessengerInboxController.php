@@ -17,6 +17,8 @@ final class MessengerInboxController
     public const MAX_TEXT_LENGTH = 2000;
     private const REPLY_WINDOW_SECONDS = 86400;
     private const PROFILE_LOOKUPS_PER_REQUEST = 5;
+    private const LIST_LIMIT = 300;
+    private const MAX_LIST_LIMIT = 10000;
 
     public function __construct(
         private readonly MessengerInboxRepository $repository,
@@ -30,9 +32,13 @@ final class MessengerInboxController
         if ($connected) {
             $this->fillMissingProfiles();
         }
-        $rows = $this->repository->listConversations((string) ($query['search'] ?? ''));
+        $limit = min(self::MAX_LIST_LIMIT, max(1, (int) ($query['limit'] ?? self::LIST_LIMIT)));
+        $rows = $this->repository->listConversations((string) ($query['search'] ?? ''), $limit + 1);
+        $hasMore = count($rows) > $limit;
+        $rows = array_slice($rows, 0, $limit);
         return [
             'connected' => $connected,
+            'has_more' => $hasMore,
             'conversations' => array_map(fn (array $row): array => $this->conversationView($row), $rows),
         ];
     }
@@ -93,6 +99,61 @@ final class MessengerInboxController
         return ['read' => true];
     }
 
+    /** Facebook profiles linked to one customer (Customer Database). */
+    public function customerProfiles(array $params = [], array $query = [], array $body = []): array
+    {
+        [$customerId] = $this->requireCustomer($params, (int) ($query['main_id'] ?? 0));
+        return ['profiles' => array_map(fn (array $row): array => $this->conversationView($row), $this->repository->conversationsForCustomer($customerId))];
+    }
+
+    public function linkCustomer(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = (int) ($body['main_id'] ?? 0);
+        [$customerId, $customerName] = $this->requireCustomer($params, $mainId);
+        $conversation = $this->requireConversation(['conversationId' => $body['conversation_id'] ?? 0]);
+        $linked = $this->repository->linkCustomer((int) $conversation['id'], $customerId);
+        if (!$linked) {
+            $current = $this->requireConversation(['conversationId' => $conversation['id']]);
+            if ((string) $current['linked_customer_id'] !== $customerId) {
+                throw new HttpException(409, 'This Facebook profile is already linked to '
+                    . (MessengerInboxRepository::linkedCustomerName($current) ?? 'another customer') . '. Remove it there first.');
+            }
+        } else {
+            $this->repository->audit($mainId, (int) ($body['user_id'] ?? 0), 'Customer Database', 'Link Facebook Profile', $customerId,
+                'Linked Facebook profile "' . self::facebookName($conversation) . '" to ' . $customerName);
+        }
+        return $this->customerProfiles($params, ['main_id' => $mainId]);
+    }
+
+    public function unlinkCustomer(array $params = [], array $query = [], array $body = []): array
+    {
+        $mainId = (int) ($body['main_id'] ?? 0);
+        [$customerId, $customerName] = $this->requireCustomer($params, $mainId);
+        $conversation = $this->requireConversation($params);
+        if ($this->repository->unlinkCustomer((int) $conversation['id'], $customerId)) {
+            $this->repository->audit($mainId, (int) ($body['user_id'] ?? 0), 'Customer Database', 'Remove Facebook Profile', $customerId,
+                'Removed Facebook profile "' . self::facebookName($conversation) . '" from ' . $customerName);
+        }
+        return $this->customerProfiles($params, ['main_id' => $mainId]);
+    }
+
+    private static function facebookName(array $conversation): string
+    {
+        $name = trim((string) ($conversation['customer_name'] ?? ''));
+        return $name !== '' ? $name : 'Facebook customer';
+    }
+
+    /** @return array{0:string, 1:string} customer id and name */
+    private function requireCustomer(array $params, int $mainId): array
+    {
+        $customerId = trim((string) ($params['sessionId'] ?? ''));
+        $name = $customerId !== '' ? $this->repository->customerName($mainId, $customerId) : null;
+        if ($name === null) {
+            throw new HttpException(404, 'Customer not found.');
+        }
+        return [$customerId, $name];
+    }
+
     private function requireConversation(array $params): array
     {
         $id = (int) ($params['conversationId'] ?? 0);
@@ -137,6 +198,7 @@ final class MessengerInboxController
         return [
             'id' => (int) $row['id'],
             'customer_name' => $row['customer_name'] !== null && $row['customer_name'] !== '' ? (string) $row['customer_name'] : null,
+            'linked_customer_name' => MessengerInboxRepository::linkedCustomerName($row),
             'profile_pic' => $row['profile_pic'] ?? null,
             'last_message_text' => (string) ($row['last_message_text'] ?? ''),
             'last_message_at' => self::isoUtc($row['last_message_at'] ?? null),

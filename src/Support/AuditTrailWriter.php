@@ -57,6 +57,59 @@ final class AuditTrailWriter
         }
     }
 
+    /**
+     * Same record as write(), for changes that must never be saved unrecorded:
+     * it throws instead of skipping, so the caller's transaction rolls back.
+     * $refno must already be the document number staff know.
+     */
+    public function writeStrict(
+        int $mainId,
+        int $userId,
+        string $page,
+        string $action,
+        string $refno,
+        string $reason,
+        string $oldStatus,
+        string $newStatus
+    ): void {
+        if ($mainId <= 0 || $userId <= 0) {
+            throw new \RuntimeException('A signed-in user is required to record this change.');
+        }
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO tblaudit_trail
+                (lmain_id, luser_id, lpage, laction, lrefno, lreason, lold_status, lnew_status, ldatetime)
+             VALUES
+                (:main_id, :user_id, :page, :action, :refno, :reason, :old_status, :new_status, NOW())'
+        );
+        $stmt->execute([
+            'main_id' => $mainId,
+            'user_id' => $userId,
+            'page' => $page,
+            'action' => $action,
+            'refno' => trim($refno) !== '' ? self::fit($refno, 255) : 'Reference unavailable',
+            'reason' => self::fit($reason, 500),
+            'old_status' => self::fit($oldStatus, 64),
+            'new_status' => self::fit($newStatus, 64),
+        ]);
+        if ($stmt->rowCount() !== 1) {
+            throw new \RuntimeException('The audit entry was not saved.');
+        }
+    }
+
+    /** Fit text to a latin1 audit column without mbstring, so it can never fail the save. */
+    private static function fit(string $value, int $limit): string
+    {
+        $clean = preg_replace('/[^\x{0020}-\x{007E}\x{00A0}-\x{00FF}]+/u', '?', trim($value));
+        if ($clean === null) {
+            $clean = (string) preg_replace('/[^\x20-\x7E]+/', '?', trim($value));
+        }
+        if (preg_match('/^.{0,' . $limit . '}$/us', $clean) === 1) {
+            return $clean;
+        }
+        preg_match('/^.{0,' . ($limit - 3) . '}/us', $clean, $match);
+        return ($match[0] ?? '') . '...';
+    }
+
     private function resolveAuditReference(int $mainId, string $page, string $refno): string
     {
         $pageKey = strtolower(trim($page));
@@ -196,16 +249,20 @@ final class AuditTrailWriter
             'u' => $target['route'],
         ], JSON_UNESCAPED_SLASHES);
 
+        // Check first with a plain read: INSERT ... WHERE NOT EXISTS keeps the end of
+        // the table locked until the save commits, so two saves could deadlock.
+        $exists = $this->pdo->prepare(
+            'SELECT 1 FROM tblnotifications
+              WHERE luserid = :recipient_id AND lrefno = :refno AND (lstatus IS NULL OR lstatus != -1) LIMIT 1'
+        );
+        $exists->execute(['recipient_id' => (string) $mainId, 'refno' => $notificationRefno]);
+        if ($exists->fetchColumn() !== false) {
+            return;
+        }
         $insert = $this->pdo->prepare(
             'INSERT INTO tblnotifications
                 (ltitle, lmessage, ldatetime, lstatus, lmain_id, linv_session, lout_status, ltype, luserid, lrefno)
-             SELECT :title, :message, NOW(), 1, :main_id, :metadata, \'0\', \'Notification\', :recipient_id, :refno
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM tblnotifications
-                 WHERE luserid = :existing_recipient_id
-                   AND lrefno = :existing_refno
-                   AND (lstatus IS NULL OR lstatus != -1)
-             )'
+             VALUES (:title, :message, NOW(), 1, :main_id, :metadata, \'0\', \'Notification\', :recipient_id, :refno)'
         );
         $customerName = $target['customer_name'];
         $title = $page . ' ' . $action;
@@ -227,8 +284,6 @@ final class AuditTrailWriter
             'metadata' => is_string($metadata) ? $metadata : null,
             'recipient_id' => (string) $mainId,
             'refno' => $notificationRefno,
-            'existing_recipient_id' => (string) $mainId,
-            'existing_refno' => $notificationRefno,
         ]);
     }
 

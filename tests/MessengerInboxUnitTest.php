@@ -9,6 +9,7 @@ require __DIR__ . '/../src/Support/Exceptions/HttpException.php';
 require __DIR__ . '/../src/Services/FacebookConnectionStore.php';
 require __DIR__ . '/../src/Services/MessengerGraphClient.php';
 require __DIR__ . '/../src/Services/MessengerEventIngestor.php';
+require __DIR__ . '/../src/Support/AuditTrailWriter.php';
 require __DIR__ . '/../src/Repositories/MessengerInboxRepository.php';
 require __DIR__ . '/../src/Controllers/MessengerInboxController.php';
 
@@ -48,10 +49,11 @@ $make = static function (?Closure $http = null): array {
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $pdo->exec('CREATE TABLE messenger_conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, page_id TEXT NOT NULL, psid TEXT NOT NULL,
         customer_name TEXT NULL, profile_pic TEXT NULL, profile_checked_at TEXT NULL, last_message_text TEXT NULL, last_message_at TEXT NULL,
-        last_customer_message_at TEXT NULL, unread_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(page_id, psid))');
+        last_customer_message_at TEXT NULL, unread_count INTEGER NOT NULL DEFAULT 0, customer_id TEXT NULL, created_at TEXT NOT NULL, UNIQUE(page_id, psid))');
     $pdo->exec('CREATE TABLE messenger_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, mid TEXT NOT NULL UNIQUE,
         direction TEXT NOT NULL, message_text TEXT NULL, attachments TEXT NULL, sent_at TEXT NOT NULL, sent_by_user_id INTEGER NULL,
         sent_by_name TEXT NULL, created_at TEXT NOT NULL)');
+    $pdo->exec('CREATE TABLE tblpatient (lsessionid TEXT, lmain_id INTEGER, lcompany TEXT, lfname TEXT, llname TEXT, ldeleted INTEGER)');
     $pdo->exec('CREATE TABLE tblaccount (lid INTEGER PRIMARY KEY, lfname TEXT, llname TEXT)');
     $pdo->exec("INSERT INTO tblaccount (lid, lfname, llname) VALUES (7, 'Ana', 'Cruz')");
 
@@ -226,6 +228,14 @@ $run('empty and too-long replies are rejected', static function () use ($make, $
     }
 });
 
+$run('a one-name Facebook account is not shown twice', static function () use ($make, $customerMessage, $assert): void {
+    [, $ingestor, $controller] = $make(static fn (string $method, string $url): array => str_contains($url, PSID . '?fields=name,')
+        ? ['status' => 200, 'body' => '{"name":"Melson","first_name":"Melson","last_name":"Melson"}']
+        : ['status' => 400, 'body' => '{}']);
+    $ingestor->ingest($customerMessage('m_1', 'Hello'));
+    $assert($controller->conversations([], [], [])['conversations'][0]['customer_name'] === 'Melson', 'name shown once');
+});
+
 $run('customer name and photo are filled from Meta once', static function () use ($make, $customerMessage, $assert): void {
     [, $ingestor, $controller, $calls] = $make(static fn (string $method, string $url): array => str_contains($url, PSID . '?fields=')
         ? ['status' => 200, 'body' => '{"first_name":"Juan","last_name":"Dela Cruz","profile_pic":"https://cdn.fb/p.jpg"}']
@@ -248,6 +258,39 @@ $run('polling with after_id returns only newer messages; mark read clears unread
     $assert(count($newer) === 1 && $newer[0]['text'] === 'Two', 'only newer');
     $controller->markRead(['conversationId' => $id], [], []);
     $assert($controller->conversations([], [], [])['conversations'][0]['unread_count'] === 0, 'read');
+});
+
+$run('search finds older messages and names in any word order', static function () use ($make, $customerMessage, $assert): void {
+    [$repository, $ingestor, $controller] = $make(static fn (): array => ['status' => 400, 'body' => '{}']);
+    $ingestor->ingest($customerMessage('m_1', 'Need injector for Isuzu', 300));
+    $ingestor->ingest($customerMessage('m_2', 'Thank you po', 60));
+    $repository->saveProfile((int) $repository->listConversations()[0]['id'], 'Juan Dela Cruz', null);
+    $found = static fn (string $search): int => count($controller->conversations([], ['search' => $search], [])['conversations']);
+    $assert($found('injector') === 1, 'older message found');
+    $assert($found('cruz juan') === 1, 'name words in any order');
+    $assert($found('juan  isuzu') === 1, 'name plus message');
+    $assert($found('juan battery') === 0, 'every word must match');
+    $assert($found('') === 1, 'blank search lists all');
+});
+
+$run('a long message preview is cut by character, not in the middle of one', static function () use ($make, $customerMessage, $assert): void {
+    [, $ingestor, $controller] = $make(static fn (): array => ['status' => 400, 'body' => '{}']);
+    $ingestor->ingest($customerMessage('m_1', str_repeat('ñ', 400)));
+    $assert($controller->conversations([], [], [])['conversations'][0]['last_message_text'] === str_repeat('ñ', 300), '300 whole characters');
+});
+
+$run('the list says when older conversations are left out and search still finds them', static function () use ($make, $assert): void {
+    [$repository, , $controller] = $make(static fn (): array => ['status' => 400, 'body' => '{}']);
+    for ($i = 1; $i <= 301; $i++) {
+        $repository->importConversation(PAGE_ID, (string) (9000 + $i), "Person {$i}", null, [
+            ['mid' => "m_{$i}", 'direction' => 'in', 'text' => 'Hi', 'attachments' => null, 'sent_at' => gmdate('Y-m-d H:i:s', 1700000000 + $i)],
+        ]);
+    }
+    $list = $controller->conversations([], [], []);
+    $assert(count($list['conversations']) === 300 && $list['has_more'] === true, 'first 300');
+    $more = $controller->conversations([], ['limit' => '600'], []);
+    $assert(count($more['conversations']) === 301 && $more['has_more'] === false, 'all 301');
+    $assert(count($controller->conversations([], ['search' => 'Person 1'], [])['conversations']) > 0, 'oldest person found');
 });
 
 $run('unknown conversation is 404', static function () use ($make, $assert): void {

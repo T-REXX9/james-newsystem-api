@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Database;
 use App\Repositories\CustomerDatabaseRepository;
 use App\Repositories\ReferralDiscountRepository;
+use App\Support\DiscountTrail;
 use App\Support\Exceptions\HttpException;
 use PDO;
 use Throwable;
@@ -77,6 +78,7 @@ final class CustomerMergeService
         'tblpatient_stars' => ['column' => 'lsessionid', 'mode' => 'merge_star', 'label' => 'Customer star'],
         'tblvip_document_discount' => ['column' => 'lcustomerid', 'mode' => 'session', 'label' => 'VIP document discounts'],
         'customer_referrals' => ['column' => 'referrer_customer_id', 'also' => 'referred_customer_id', 'mode' => 'merge_referrals', 'label' => 'Customer referrals'],
+        'messenger_conversations' => ['column' => 'customer_id', 'mode' => 'session', 'label' => 'Facebook profiles'],
         'tlbCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
         // Some installations corrected the legacy table-name typo.
         'tblCustomer_Details' => ['column' => 'lsessionid', 'mode' => 'session', 'label' => 'Customer name history'],
@@ -518,7 +520,7 @@ final class CustomerMergeService
                     $this->logTransfer($mergeId, $entry, 0, 'skipped');
                     continue;
                 }
-                $updated = $this->transfer($entry, $customers[0], $customers[1], $mainId);
+                $updated = $this->transfer($entry, $customers[0], $customers[1], $mainId, $userId);
                 $this->logTransfer($mergeId, $entry, $updated, 'transferred');
                 $transfers[] = [
                     'table' => $entry['table'],
@@ -527,8 +529,11 @@ final class CustomerMergeService
                     'rows_updated' => $updated,
                 ];
             }
+            $codeTrail = new DiscountTrail($this->db, $mainId, $userId);
+            $codes = $codeTrail->customerCodes($survivorId);
             $this->fillBlankSurvivorDetails($mainId, $survivorId, $duplicateId);
             $this->applyFieldDecisions($mainId, $survivorId, $customers[0], $customers[1], $fieldDecisions);
+            $codeTrail->customerCodesChanged($codes, $codeTrail->customerCodes($survivorId));
             $this->updateSurvivor($mainId, $survivorId, trim($finalName), $duplicateId);
             $this->retireDuplicate($mainId, $duplicateId, trim($finalName), $userId, trim($reason));
             $this->createRedirect($mainId, $duplicateId, $survivorId, $mergeId, $userId);
@@ -733,7 +738,7 @@ final class CustomerMergeService
     }
 
     /** @param array<string, mixed> $entry @param array<string, mixed> $survivor @param array<string, mixed> $duplicate */
-    private function transfer(array $entry, array $survivor, array $duplicate, int $mainId): int
+    private function transfer(array $entry, array $survivor, array $duplicate, int $mainId, int $userId): int
     {
         $table = $entry['table'];
         $column = $entry['column'];
@@ -813,7 +818,7 @@ final class CustomerMergeService
         }
         if ($mode === 'merge_referrals') {
             return (new ReferralDiscountRepository($this->db))
-                ->mergeCustomers($mainId, (string) $survivor['lsessionid'], (string) $duplicate['lsessionid']);
+                ->mergeCustomers($mainId, $userId, (string) $survivor['lsessionid'], (string) $duplicate['lsessionid']);
         }
         if ($mode === 'merge_star') {
             // One star row per customer: keep the star if either customer had it.

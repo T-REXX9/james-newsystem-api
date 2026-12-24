@@ -31,6 +31,7 @@ final class ActivityAuditSafetyNet
         'POST /api/v1/auth/logout',
         'POST /api/v1/internal-chat/conversations/{conversationKey}/read',
         'POST /api/v1/messenger/conversations/{conversationId}/read',
+        'POST /api/v1/messenger/import/step',
         'POST /api/v1/internal-chat/conversations/{conversationKey}/typing',
         'POST /api/v1/internal-chat/messages/{messageId}/reaction',
         'POST /api/v1/notifications',

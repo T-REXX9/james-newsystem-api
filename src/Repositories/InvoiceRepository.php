@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Services\InvoiceNumberSequenceStore;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use App\Support\InvoiceNumberSequence;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\VipDocumentDiscount;
@@ -356,6 +357,7 @@ SQL;
         }
 
         $items = $this->listItems($mainId, $invoiceRefno);
+        $invoice['discount_remarks'] = DiscountTrail::remarksOf($this->db, $mainId, 'invoice', $invoiceRefno);
         $summary = [
             'item_count' => count($items),
             'total_qty' => 0,
@@ -411,6 +413,12 @@ SQL;
 
             $salesRefno = trim((string) ($payload['order_id'] ?? $payload['sales_refno'] ?? ''));
             \App\Support\SalesDocumentGuard::assertCanActivate($pdo, $mainId, $salesRefno);
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))
+                ->watch('sales_order', $salesRefno)
+                ->watch('invoice', $invoiceRefno);
+            if ($salesRefno === '') {
+                $trail->setByStaff('vip', 'referral');
+            }
             $salesNo = trim((string) ($payload['sales_no'] ?? ''));
             $salesDate = trim((string) ($payload['sales_date'] ?? date('Y-m-d')));
             $status = $this->normalizeStatus((string) ($payload['status'] ?? 'Posted'));
@@ -497,6 +505,7 @@ SQL;
 
             $this->syncPostedInvoiceLedgerDebit($mainId, $invoiceRefno, $userId);
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Invoice', 'Create', $invoiceRefno);
+            $trail->close();
             if ($ownsTransaction) {
                 $pdo->commit();
             }
@@ -524,6 +533,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('invoice', $invoiceRefno);
             $fields = [];
             $params = [
                 'main_id' => (string) $mainId,
@@ -598,6 +608,7 @@ SQL;
 
             $auditUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
             (new AuditTrailWriter($pdo))->write($mainId, $auditUserId, 'Invoice', 'Update', $invoiceRefno);
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -625,6 +636,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('invoice', $invoiceRefno);
             $stmt = $pdo->prepare(
                 'UPDATE tblinvoice_list
                  SET lcancel_invoice = 1, lstatus = :status, lcancel_reason = :reason
@@ -645,6 +657,7 @@ SQL;
 
             $this->insertCancellationInventoryRestoreLogs($pdo, $invoice, $existing['items'], $reason);
             $this->syncLinkedSalesCancellation($pdo, $mainId, (string) ($invoice['order_id'] ?? ''), trim($reason));
+            $trail->close($reason);
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
@@ -672,6 +685,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('invoice', $invoiceRefno);
         $stmt = $pdo->prepare(
             'INSERT INTO tblinvoice_itemrec (
                 lrefno, linvoice_refno, litemid, litem_refno, linv_refno,
@@ -708,6 +722,7 @@ SQL;
             $this->syncInventoryStockLogs($pdo, $invoice['invoice'], $invoice['items']);
         }
         $this->syncPostedInvoiceLedgerDebit($mainId, $invoiceRefno, $userId);
+        $trail->close();
         $pdo->commit();
         return $item;
         } catch (\Throwable $e) {
@@ -733,6 +748,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('invoice', $invoiceRefno);
         $set = [];
         $params = ['item_id' => $itemId, 'main_id' => (string) $mainId];
         $map = [
@@ -784,6 +800,7 @@ SQL;
             }
             $this->syncPostedInvoiceLedgerDebit($mainId, $invoiceRefno);
         }
+        $trail->close();
         $pdo->commit();
         return $item;
         } catch (\Throwable $e) {
@@ -813,6 +830,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('invoice', $invoiceRefno);
         $stmt = $pdo->prepare(
             'DELETE ii
              FROM tblinvoice_itemrec ii
@@ -833,6 +851,7 @@ SQL;
             }
             $this->syncPostedInvoiceLedgerDebit($mainId, $invoiceRefno);
         }
+        $trail->close();
         $pdo->commit();
         return $deleted;
         } catch (\Throwable $e) {
@@ -1004,6 +1023,7 @@ SQL);
             (new VipDocumentDiscountRepository($this->db))->ensureTable();
             $pdo->beginTransaction();
             try {
+                $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('invoice', $invoiceRefno);
                 \App\Support\SalesDocumentGuard::assertCanActivate(
                     $pdo, $mainId, (string) ($existingInvoice['invoice']['order_id'] ?? ''), 'invoice', $invoiceRefno
                 );
@@ -1030,6 +1050,7 @@ SQL);
                     (int) ($payload['user_id'] ?? 0)
                 );
                 (new AuditTrailWriter($pdo))->write($mainId, (int) ($payload['user_id'] ?? 0), 'Invoice', 'Post Invoice', $invoiceRefno, '', 'Pending', 'Posted');
+                $trail->close((string) ($payload['reason'] ?? ''));
                 $pdo->commit();
             } catch (\Throwable $e) {
                 if ($pdo->inTransaction()) {

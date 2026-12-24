@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AuditTrailWriter;
 use PDO;
 
 final class VipTierSettingsRepository
 {
     private const PAGE = 'VIP Tier Settings';
-    private const ACTION_CONFIG_UPDATE = 'VIP_CONFIG_UPDATE';
+    private const ACTION_CONFIG_UPDATE = 'VIP Discount Settings Changed';
     private const DEFAULT_ONE_TIME_DISCOUNT_THRESHOLD = 10000;
     private const DEFAULT_UNLIMITED_DISCOUNT_THRESHOLD = 30000;
     private const DEFAULT_DISCOUNT_PERCENTAGE = 10;
@@ -56,18 +57,20 @@ final class VipTierSettingsRepository
     {
         $normalized = $this->normalizeConfig($config);
 
-        foreach ($normalized as $key => $value) {
-            $this->writeNumberSetting($this->settingKey($mainId, $key), $value);
+        $previous = $this->getConfig($mainId);
+
+        // The settings table is MyISAM and cannot join a transaction, so the audit
+        // entry is saved first: a setting can never change without its record.
+        $refno = 'VIP Discount';
+        $this->insertAuditTrail($mainId, $userId, self::ACTION_CONFIG_UPDATE, $refno, self::describe($previous), self::describe($normalized));
+        try {
+            foreach ($normalized as $key => $value) {
+                $this->writeNumberSetting($this->settingKey($mainId, $key), $value);
+            }
+        } catch (\Throwable $e) {
+            $this->insertAuditTrail($mainId, $userId, self::ACTION_CONFIG_UPDATE . ' Failed', $refno, self::describe($normalized), self::describe($this->getConfig($mainId)));
+            throw $e;
         }
-
-        $payload = json_encode($normalized, JSON_UNESCAPED_SLASHES);
-
-        $this->insertAuditTrail(
-            $mainId,
-            $userId > 0 ? $userId : null,
-            self::ACTION_CONFIG_UPDATE,
-            $payload !== false ? $payload : '{}'
-        );
 
         return $normalized;
     }
@@ -134,21 +137,21 @@ final class VipTierSettingsRepository
         ]);
     }
 
-    private function insertAuditTrail(int $mainId, ?int $userId, string $action, string $refno): void
+    /** @param array<string, int> $config */
+    private static function describe(array $config): string
     {
-        $stmt = $this->db->pdo()->prepare(
-            'INSERT INTO tblaudit_trail (lmain_id, luser_id, lpage, laction, lrefno, ldatetime)
-             VALUES (:main_id, :user_id, :page, :action, :refno, NOW())'
+        return sprintf(
+            '%d%%, Silver from PHP %s, Gold from PHP %s',
+            $config['discount_percentage'],
+            number_format($config['one_time_discount_threshold']),
+            number_format($config['unlimited_discount_threshold'])
         );
-        $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
-        if ($userId !== null && $userId > 0) {
-            $stmt->bindValue('user_id', $userId, PDO::PARAM_INT);
-        } else {
-            $stmt->bindValue('user_id', null, PDO::PARAM_NULL);
-        }
-        $stmt->bindValue('page', self::PAGE, PDO::PARAM_STR);
-        $stmt->bindValue('action', $action, PDO::PARAM_STR);
-        $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
-        $stmt->execute();
+    }
+
+    private function insertAuditTrail(int $mainId, int $userId, string $action, string $refno, string $old, string $new): void
+    {
+        (new AuditTrailWriter($this->db->pdo()))->writeStrict(
+            $mainId, $userId, self::PAGE, $action, $refno, 'VIP discount settings. Reason: no reason given', $old, $new
+        );
     }
 }

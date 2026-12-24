@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\AuditTrailWriter;
 use PDO;
 
 final class ProfitProtectionRepository
@@ -46,22 +47,33 @@ final class ProfitProtectionRepository
             'allow_override' => $this->toBool($config['allow_override'] ?? true),
         ];
 
-        $this->writeNumberSetting($this->settingKey($mainId, 'threshold_pct'), $normalized['percentage']);
-        $this->writeNumberSetting($this->settingKey($mainId, 'enforce_approval'), $normalized['enforce_approval'] ? 1 : 0);
-        $this->writeNumberSetting($this->settingKey($mainId, 'allow_override'), $normalized['allow_override'] ? 1 : 0);
-
         $payload = [
             'k' => 'threshold',
             'p' => $normalized['percentage'],
             'e' => $normalized['enforce_approval'] ? 1 : 0,
             'a' => $normalized['allow_override'] ? 1 : 0,
         ];
-        $this->insertAuditTrail(
-            $mainId,
-            $userId > 0 ? $userId : null,
-            self::ACTION_THRESHOLD_UPDATE,
-            $this->encodePayload($payload)
+        $describe = static fn(array $config): string => sprintf(
+            'Minimum profit %s%%, approval %s, override %s',
+            $config['percentage'],
+            $config['enforce_approval'] ? 'on' : 'off',
+            $config['allow_override'] ? 'on' : 'off'
         );
+        $previous = $this->getThresholdConfig($mainId);
+
+        // The settings table is MyISAM and cannot join a transaction, so the audit
+        // entry is saved first: a setting can never change without its record.
+        $this->insertAuditTrail($mainId, $userId, self::ACTION_THRESHOLD_UPDATE, $this->encodePayload($payload),
+            'Profit protection settings. Reason: no reason given', $describe($previous), $describe($normalized));
+        try {
+            $this->writeNumberSetting($this->settingKey($mainId, 'threshold_pct'), $normalized['percentage']);
+            $this->writeNumberSetting($this->settingKey($mainId, 'enforce_approval'), $normalized['enforce_approval'] ? 1 : 0);
+            $this->writeNumberSetting($this->settingKey($mainId, 'allow_override'), $normalized['allow_override'] ? 1 : 0);
+        } catch (\Throwable $e) {
+            $this->insertAuditTrail($mainId, $userId, self::ACTION_THRESHOLD_UPDATE . ' Failed', $this->encodePayload($payload),
+                'Profit protection settings were not fully saved', $describe($normalized), $describe($this->getThresholdConfig($mainId)));
+            throw $e;
+        }
 
         return $normalized;
     }
@@ -177,7 +189,15 @@ final class ProfitProtectionRepository
             'ab' => $record['approved_by'],
         ]);
 
-        $inserted = $this->insertAuditTrail($mainId, $approvedByUserId, self::ACTION_PROFIT_OVERRIDE, $encoded);
+        $inserted = $this->insertAuditTrail(
+            $mainId,
+            (int) $approvedByUserId,
+            self::ACTION_PROFIT_OVERRIDE,
+            $encoded,
+            sprintf('%s sold below the minimum profit. Reason: %s', $this->itemLabel($record['item_id']), $record['reason'] ?? 'no reason given'),
+            sprintf('PHP %s, profit %s%%', number_format($record['original_price'], 2), $record['original_profit_pct']),
+            sprintf('PHP %s, profit %s%%', number_format($record['override_price'], 2), $record['override_profit_pct'])
+        );
 
         return [
             'id' => (string) $inserted['id'],
@@ -317,7 +337,15 @@ final class ProfitProtectionRepository
             'pb' => $record['performed_by'],
         ]);
 
-        $inserted = $this->insertAuditTrail($mainId, $performedByUserId, self::ACTION_ADMIN_OVERRIDE, $encoded);
+        $inserted = $this->insertAuditTrail(
+            $mainId,
+            (int) $performedByUserId,
+            self::ACTION_ADMIN_OVERRIDE,
+            $encoded,
+            sprintf('Admin override: %s. Reason: %s', str_replace('_', ' ', $record['override_type']), $record['reason'] ?? 'no reason given'),
+            (string) $record['original_value'],
+            (string) $record['override_value']
+        );
 
         return [
             'id' => (string) $inserted['id'],
@@ -646,22 +674,9 @@ SQL;
      * @param array<string, mixed> $payload
      * @return array{id: int, created_at: string}
      */
-    private function insertAuditTrail(int $mainId, ?int $userId, string $action, string $refno): array
+    private function insertAuditTrail(int $mainId, int $userId, string $action, string $refno, string $reason, string $old, string $new): array
     {
-        $stmt = $this->db->pdo()->prepare(
-            'INSERT INTO tblaudit_trail (lmain_id, luser_id, lpage, laction, lrefno, ldatetime)
-             VALUES (:main_id, :user_id, :page, :action, :refno, NOW())'
-        );
-        $stmt->bindValue('main_id', $mainId, PDO::PARAM_INT);
-        if ($userId !== null && $userId > 0) {
-            $stmt->bindValue('user_id', $userId, PDO::PARAM_INT);
-        } else {
-            $stmt->bindValue('user_id', null, PDO::PARAM_NULL);
-        }
-        $stmt->bindValue('page', self::PAGE, PDO::PARAM_STR);
-        $stmt->bindValue('action', $action, PDO::PARAM_STR);
-        $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
-        $stmt->execute();
+        (new AuditTrailWriter($this->db->pdo()))->writeStrict($mainId, $userId, self::PAGE, $action, $refno, $reason, $old, $new);
 
         $id = (int) $this->db->pdo()->lastInsertId();
         $createdAt = date('Y-m-d H:i:s');
@@ -679,6 +694,16 @@ SQL;
             'id' => $id,
             'created_at' => $createdAt,
         ];
+    }
+
+    private function itemLabel(string $itemId): string
+    {
+        $stmt = $this->db->pdo()->prepare(
+            "SELECT COALESCE(NULLIF(TRIM(litemcode), ''), NULLIF(TRIM(lpartno), '')) FROM tblinventory_item
+             WHERE lsession = :session OR lid = CAST(:id AS UNSIGNED) LIMIT 1"
+        );
+        $stmt->execute(['session' => $itemId, 'id' => ctype_digit($itemId) && strlen($itemId) < 10 ? $itemId : '0']);
+        return (string) ($stmt->fetchColumn() ?: 'An item');
     }
 
     /**

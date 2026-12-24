@@ -441,9 +441,10 @@ SQL;
     }
 
     /**
-     * One year split into sales, payments, discounts and returns (case 197
-     * "Year detail"). Entries belong to the year they were posted (ledger
-     * date), as in the owner's sample; payments also show their check date.
+     * One year split into sales, payments, discounts, sales returns and other
+     * credits (case 197 "Year detail"). Entries belong to the year they were
+     * posted (ledger date), as in the owner's sample; payments also show their
+     * check date. Reversals (bounced or cancelled checks) are negative amounts.
      */
     private function buildYearDetail(array $customer, int $year): array
     {
@@ -458,7 +459,8 @@ SQL;
         $payments = [];
         $discounts = [];
         $returns = [];
-        $sum = ['sales' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'returns' => 0.0];
+        $otherCredits = [];
+        $sum = ['sales' => 0.0, 'payments' => 0.0, 'discounts' => 0.0, 'returns' => 0.0, 'other_credits' => 0.0];
         $entries = $this->loadStatementEntries($customer);
         usort($entries, static fn (array $a, array $b): int => [$a['posted_date'], $a['date'], $a['sort']] <=> [$b['posted_date'], $b['date'], $b['sort']]);
         foreach ($entries as $entry) {
@@ -467,7 +469,7 @@ SQL;
                 continue;
             }
             $detail = $entry['detail'];
-            if ($entry['charge'] > 0) {
+            if ($entry['charge'] != 0) {
                 $sum['sales'] += $entry['charge'];
                 $sales[] = [
                     'id' => $entry['id'],
@@ -477,7 +479,7 @@ SQL;
                     'amount' => $entry['charge'],
                 ];
             }
-            if ($entry['credit'] <= 0) {
+            if ($entry['credit'] == 0) {
                 continue;
             }
             if ($entry['bucket'] === 'payments') {
@@ -491,7 +493,11 @@ SQL;
                     'amount' => $entry['credit'],
                 ];
             } else {
-                $key = $entry['bucket'] === 'discounts' ? 'discounts' : 'returns';
+                $key = match (true) {
+                    $entry['bucket'] === 'discounts' => 'discounts',
+                    $entry['description'] === 'Sales return' => 'returns',
+                    default => 'other_credits',
+                };
                 $sum[$key] += $entry['credit'];
                 $row = [
                     'id' => $entry['id'],
@@ -503,8 +509,10 @@ SQL;
                 ];
                 if ($key === 'discounts') {
                     $discounts[] = $row;
-                } else {
+                } elseif ($key === 'returns') {
                     $returns[] = $row;
+                } else {
+                    $otherCredits[] = $row;
                 }
             }
         }
@@ -519,8 +527,9 @@ SQL;
             'payments' => $payments,
             'discounts' => $discounts,
             'returns' => $returns,
+            'other_credits' => $otherCredits,
             'totals' => $sum + [
-                'balance' => round($sum['sales'] - $sum['payments'] - $sum['discounts'] - $sum['returns'], 2),
+                'balance' => round($sum['sales'] - $sum['payments'] - $sum['discounts'] - $sum['returns'] - $sum['other_credits'], 2),
             ],
         ];
     }
@@ -585,31 +594,34 @@ SQL);
         // Separate columns for the Year detail view (case 197).
         $detail = ['doc_ref' => $reference, 'order_ref' => $orderRef, 'dcr' => '', 'check_detail' => '', 'check_date' => null];
 
-        if ($credit > 0 && $refName === 'dcr') {
+        if ($credit != 0 && $refName === 'dcr') {
             $bucket = 'payments';
             $checkDate = $this->normalizeDate((string) $row['lcheckdate']);
             if ($checkDate !== null && $checkDate < '2000-01-01') {
                 $checkDate = null; // legacy placeholder such as 01/01/1970
             }
-            $date = $checkDate ?? $postedDate;
-            $description = 'Payment';
-            if ($checkDate !== null && $postedDate !== null && $checkDate !== $postedDate) {
+            // A bounced or cancelled check is a negative credit; it keeps the date it was reversed.
+            $isReversal = $credit < 0;
+            $reversedAs = stripos($remarks, 'bounce') !== false ? 'bounced' : (stripos($remarks, 'cancel') !== false ? 'cancelled' : 'reversed');
+            $date = $isReversal ? $postedDate : ($checkDate ?? $postedDate);
+            $description = $isReversal ? 'Payment ' . $reversedAs : 'Payment';
+            if (!$isReversal && $checkDate !== null && $postedDate !== null && $checkDate !== $postedDate) {
                 $description .= ' - posted ' . date('j M', (int) strtotime($postedDate));
             }
             $dcr = preg_replace('/^DCR-?/i', '', trim((string) $row['ldcr'])) ?? '';
             $checkNo = trim((string) $row['lcheck_no']);
             $parts = array_values(array_filter([$dcr, $checkNo !== '' ? $checkNo : $reference], static fn ($v) => $v !== ''));
             $detail['dcr'] = $dcr;
-            $detail['check_detail'] = $checkNo !== '' ? $checkNo : $reference;
+            $detail['check_detail'] = ($checkNo !== '' ? $checkNo : $reference) . ($isReversal ? ' (' . $reversedAs . ')' : '');
             $detail['check_date'] = $checkDate;
             $reference = implode(' / ', $parts);
-        } elseif ($credit > 0 && $refName === 'adjustment' && stripos($remarks, 'discount') !== false) {
+        } elseif ($credit != 0 && $refName === 'adjustment' && stripos($remarks, 'discount') !== false) {
             $bucket = 'discounts';
             $description = preg_match('/(\d+(?:\.\d+)?)\s*%/', $remarks, $pct) ? $pct[1] . '% discount' : 'Discount';
             if ($orderRef !== '') {
                 $description .= ' - Order ' . $orderRef;
             }
-        } elseif ($credit > 0) {
+        } elseif ($credit != 0) {
             $description = match (true) {
                 $refName === 'credit memo' || stripos($remarks, 'return') !== false => 'Sales return',
                 $refName === 'adjustment' => 'Adjustment',

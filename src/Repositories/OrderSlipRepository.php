@@ -6,6 +6,7 @@ namespace App\Repositories;
 
 use App\Database;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use PDO;
 use RuntimeException;
 
@@ -342,6 +343,7 @@ SQL;
         }
 
         $items = $this->listItems($mainId, $orderSlipRefno);
+        $orderSlip['discount_remarks'] = DiscountTrail::remarksOf($this->db, $mainId, 'order_slip', $orderSlipRefno);
         $summary = [
             'item_count' => count($items),
             'total_qty' => 0,
@@ -439,6 +441,12 @@ SQL;
 
             $salesRefno = trim((string) ($payload['order_id'] ?? $payload['sales_refno'] ?? ''));
             \App\Support\SalesDocumentGuard::assertCanActivate($pdo, $mainId, $salesRefno);
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))
+                ->watch('sales_order', $salesRefno)
+                ->watch('order_slip', $orderSlipRefno);
+            if ($salesRefno === '') {
+                $trail->setByStaff('vip', 'referral');
+            }
             $salesNo = trim((string) ($payload['sales_no'] ?? ''));
             $salesDate = trim((string) ($payload['sales_date'] ?? date('Y-m-d')));
             $status = $this->normalizeStatus((string) ($payload['status'] ?? 'Posted'));
@@ -528,6 +536,7 @@ SQL;
                 }
             }
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Order Slip', 'Create', $orderSlipRefno);
+            $trail->close();
             if ($ownsTransaction) {
                 $pdo->commit();
             }
@@ -562,6 +571,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('order_slip', $orderSlipRefno);
             $fields = [];
             $params = [
                 'main_id' => (string) $mainId,
@@ -633,6 +643,7 @@ SQL;
             }
             $auditUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
             (new AuditTrailWriter($pdo))->write($mainId, $auditUserId, 'Order Slip', 'Update', $orderSlipRefno);
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -660,6 +671,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('order_slip', $orderSlipRefno);
             $stmt = $pdo->prepare(
                 'UPDATE tbldelivery_receipt
                  SET lcancel = 1, lstatus = :status, lcancel_reason = :reason
@@ -680,6 +692,7 @@ SQL;
 
             $this->insertCancellationInventoryRestoreLogs($pdo, $orderSlip, $existing['items'], $reason);
             $this->syncLinkedSalesCancellation($pdo, $mainId, (string) ($orderSlip['order_id'] ?? ''), trim($reason));
+            $trail->close($reason);
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
@@ -706,6 +719,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('order_slip', $orderSlipRefno);
         $stmt = $pdo->prepare(
             'INSERT INTO tbldelivery_receipt_items (
                 lrefno, lor_refno, lsales_refno, litemid, litem_refno, linv_refno,
@@ -742,6 +756,7 @@ SQL;
         if ($updatedSlip !== null) {
             $this->syncInventoryStockLogs($pdo, $updatedSlip['order_slip'], $updatedSlip['items']);
         }
+        $trail->close();
         $pdo->commit();
         return $item;
         } catch (\Throwable $e) {
@@ -766,6 +781,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('order_slip', (string) ($existing['order_slip_refno'] ?? ''));
         $set = [];
         $params = ['item_id' => $itemId, 'main_id' => (string) $mainId];
         $map = [
@@ -817,6 +833,7 @@ SQL;
                 $this->syncInventoryStockLogs($pdo, $updatedSlip['order_slip'], $updatedSlip['items']);
             }
         }
+        $trail->close();
         $pdo->commit();
         return $item;
         } catch (\Throwable $e) {
@@ -838,6 +855,7 @@ SQL;
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+        $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('order_slip', (string) ($item['order_slip_refno'] ?? ''));
         $stmt = $pdo->prepare(
             'DELETE dri
              FROM tbldelivery_receipt_items dri
@@ -857,6 +875,7 @@ SQL;
                 $this->syncInventoryStockLogs($pdo, $updatedSlip['order_slip'], $updatedSlip['items']);
             }
         }
+        $trail->close();
         $pdo->commit();
         return $deleted;
         } catch (\Throwable $e) {
@@ -885,6 +904,7 @@ SQL;
             (new VipDocumentDiscountRepository($this->db))->ensureTable();
             $pdo->beginTransaction();
             try {
+                $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('order_slip', $orderSlipRefno);
                 \App\Support\SalesDocumentGuard::assertCanActivate(
                     $pdo, $mainId, (string) ($existingSlip['order_slip']['order_id'] ?? ''), 'order_slip', $orderSlipRefno
                 );
@@ -906,6 +926,7 @@ SQL;
                 }
                 $this->syncInventoryStockLogs($pdo, $postedSlip['order_slip'], $postedSlip['items']);
                 (new AuditTrailWriter($pdo))->write($mainId, (int) ($payload['user_id'] ?? 0), 'Order Slip', 'Post Order Slip', $orderSlipRefno, '', 'Pending', 'Posted');
+                $trail->close((string) ($payload['reason'] ?? ''));
                 $pdo->commit();
                 return $this->getOrderSlip($mainId, $orderSlipRefno);
             } catch (\Throwable $e) {

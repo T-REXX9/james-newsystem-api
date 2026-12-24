@@ -95,13 +95,41 @@ final class MessengerGraphClient
         if (preg_match('/^\d{1,40}$/', $psid) !== 1) {
             return null;
         }
-        $response = $this->call('GET', $psid . '?fields=first_name,last_name,profile_pic', null, 4);
+        $response = $this->call('GET', $psid . '?fields=name,first_name,last_name,profile_pic', null, 4);
         if ($response['status'] !== 200 || !is_array($response['json'])) {
             return null;
         }
-        $name = trim((string) ($response['json']['first_name'] ?? '') . ' ' . (string) ($response['json']['last_name'] ?? ''));
+        // A one-name account gets the same first and last name from Meta; "name" is the one shown on Facebook.
+        $name = trim((string) ($response['json']['name'] ?? ''));
+        if ($name === '') {
+            $name = trim((string) ($response['json']['first_name'] ?? '') . ' ' . (string) ($response['json']['last_name'] ?? ''));
+        }
         $pic = (string) ($response['json']['profile_pic'] ?? '');
         return ['name' => $name !== '' ? $name : null, 'profile_pic' => $pic !== '' ? $pic : null];
+    }
+
+    public function pageId(): string
+    {
+        return (string) ($this->store->load()['page_id'] ?? '');
+    }
+
+    /**
+     * One page of the Page's past conversations, newest first. Read-only.
+     * Meta returns message details for the 20 newest messages of a conversation only.
+     *
+     * @return array{status:int, json:mixed}
+     */
+    public function fetchConversationsPage(int $limit, ?string $after): array
+    {
+        $params = [
+            'platform' => 'messenger',
+            'fields' => 'id,updated_time,participants,messages.limit(20){id,created_time,from,message,attachments}',
+            'limit' => $limit,
+        ];
+        if ($after !== null && $after !== '') {
+            $params['after'] = $after;
+        }
+        return $this->call('GET', $this->pageId() . '/conversations?' . http_build_query($params), null, 25);
     }
 
     /** @return array{status:int, json:mixed} */

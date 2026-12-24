@@ -27,6 +27,8 @@ if (isset($argv[1])) {
     exit;
 }
 
+// Discounts are only saved for a signed-in user.
+App\Support\ActivityAuditSafetyNet::setActor(['sub' => 1, 'main_userid' => 900001]);
 $admin = (new Database($source))->pdo();
 $admin->exec("CREATE DATABASE `{$databaseName}`");
 $archive = sys_get_temp_dir() . '/' . $databaseName . '.json';
@@ -47,7 +49,7 @@ $reject = static function (callable $fn, string $expected) use ($assert): void {
 try {
     $db = new Database($config);
     $pdo = $db->pdo();
-    foreach (['tbltransaction', 'tbltransaction_item', 'tblpatient', 'tblaccount', 'tblinventory_item', 'tblinventory_logs', 'tblinvoice_list', 'tblinvoice_itemrec', 'tbldelivery_receipt', 'tbldelivery_receipt_items', 'tblledger', 'tblvip_document_discount', 'tblnumber_generator', 'tbldebit_memo', 'tblcollection_item_transactions', 'tblcredit_return_item', 'tblcontact_person', 'tblpatient_terms', 'tlbCustomer_Details', 'tblinquiry', 'tblinquiry_item', 'sales_inquiry_confirmations', 'sales_inquiry_replacement_links', 'tblusertype', 'tblnotifications'] as $table) {
+    foreach (['tbltransaction', 'tbltransaction_item', 'tblpatient', 'tblaccount', 'tblinventory_item', 'tblinventory_logs', 'tblinvoice_list', 'tblinvoice_itemrec', 'tbldelivery_receipt', 'tbldelivery_receipt_items', 'tblledger', 'tblvip_document_discount', 'tblnumber_generator', 'tbldebit_memo', 'tblcollection_item_transactions', 'tblcredit_return_item', 'tblcontact_person', 'tblpatient_terms', 'tlbCustomer_Details', 'tblinquiry', 'tblinquiry_item', 'sales_inquiry_confirmations', 'sales_inquiry_replacement_links', 'tblusertype', 'tblnotifications', 'tblinventory_price', 'tblaudit_trail'] as $table) {
         $pdo->exec("CREATE TABLE `{$table}` LIKE `{$source->dbName}`.`{$table}`");
     }
     $insert = static function (string $table, array $values) use ($pdo): void {

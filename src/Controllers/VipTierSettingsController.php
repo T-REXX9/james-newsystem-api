@@ -39,7 +39,8 @@ final class VipTierSettingsController
             'discount_percentage' => $body['discount_percentage'] ?? $current['discount_percentage'],
         ];
 
-        $userId = (int) ($body['user_id'] ?? 0);
+        // Always the signed-in user, never an id sent by the browser.
+        $userId = (int) ($body['__auth_claims']['sub'] ?? 0);
         return $this->repo->setConfig($mainId, $userId, $config);
     }
 

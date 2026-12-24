@@ -6,6 +6,7 @@ namespace App\Repositories;
 
 use App\Database;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use PDO;
 use RuntimeException;
 
@@ -200,6 +201,7 @@ SQL;
         $remark = trim((string) ($payload['remark'] ?? ''));
 
         $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->beginTransaction();
         try {
             $insertCounter = $pdo->prepare(
@@ -230,6 +232,7 @@ SQL;
                 'created_at' => $createdAt,
             ]);
 
+            (new DiscountTrail($this->db, $mainId, (int) $userId))->credit(null, $this->getByRefno($refno), 'Added');
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
@@ -308,16 +311,26 @@ SQL;
         }
 
         if ($fields !== []) {
-            $sql = 'UPDATE tbladjustment SET ' . implode(', ', $fields) . ' WHERE lrefno = :refno';
-            $stmt = $this->db->pdo()->prepare($sql);
-            foreach ($params as $key => $value) {
-                if ($key === 'lamount') {
-                    $stmt->bindValue($key, (float) $value);
-                    continue;
+            $pdo = $this->db->pdo();
+            DiscountTrail::ensureColumns($this->db);
+            $pdo->beginTransaction();
+            try {
+                $sql = 'UPDATE tbladjustment SET ' . implode(', ', $fields) . ' WHERE lrefno = :refno';
+                $stmt = $pdo->prepare($sql);
+                foreach ($params as $key => $value) {
+                    if ($key === 'lamount') {
+                        $stmt->bindValue($key, (float) $value);
+                        continue;
+                    }
+                    $stmt->bindValue($key, (string) $value, PDO::PARAM_STR);
                 }
-                $stmt->bindValue($key, (string) $value, PDO::PARAM_STR);
+                $stmt->execute();
+                (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->credit($existing, $this->getByRefno($refno), 'Changed');
+                $pdo->commit();
+            } catch (\Throwable $e) {
+                $pdo->rollBack();
+                throw $e;
             }
-            $stmt->execute();
         }
 
         return $this->getByRefno($refno);
@@ -333,10 +346,23 @@ SQL;
             throw new RuntimeException('Only pending adjustments can be deleted');
         }
 
-        $stmt = $this->db->pdo()->prepare('DELETE FROM tbladjustment WHERE lrefno = :refno');
-        $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
-        $stmt->execute();
-        return $stmt->rowCount() > 0;
+        $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('DELETE FROM tbladjustment WHERE lrefno = :refno');
+            $stmt->bindValue('refno', $refno, PDO::PARAM_STR);
+            $stmt->execute();
+            $deleted = $stmt->rowCount() > 0;
+            if ($deleted) {
+                (new DiscountTrail($this->db, $mainId))->credit($existing, null, 'Removed');
+            }
+            $pdo->commit();
+            return $deleted;
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
     }
 
     public function action(int $mainId, string $userId, string $refno, string $action): array
@@ -377,6 +403,7 @@ SQL;
         $date = $this->normalizeDateTime((string) ($record['ldate'] ?? 'now'));
 
         $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->beginTransaction();
         try {
             $update = $pdo->prepare('UPDATE tbladjustment SET lstatus = :status WHERE lrefno = :refno');
@@ -439,6 +466,7 @@ SQL;
                 }
             }
 
+            (new DiscountTrail($this->db, $mainId, (int) $userId))->credit($record, $this->getByRefno($refno), 'Posted');
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, (int) $userId, 'Adjustment Entry', 'Post Adjustment Entry', $refno, (string) ($record['lremark'] ?? ''), (string) ($record['lstatus'] ?? 'Pending'), 'Posted');
         } catch (\Throwable $e) {
@@ -456,6 +484,8 @@ SQL;
     private function unpostRecord(int $mainId, string $userId, string $refno, string $oldStatus): array
     {
         $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
+        $record = $this->getByRefno($refno);
         $pdo->beginTransaction();
         try {
             $update = $pdo->prepare('UPDATE tbladjustment SET lstatus = :status WHERE lrefno = :refno');
@@ -464,6 +494,9 @@ SQL;
             $delete = $pdo->prepare('DELETE FROM tblledger WHERE lrefno = :refno');
             $delete->execute(['refno' => $refno]);
 
+            if (strcasecmp($oldStatus, 'Posted') === 0) {
+                (new DiscountTrail($this->db, $mainId, (int) $userId))->credit($record, $this->getByRefno($refno), 'Unposted');
+            }
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, (int) $userId, 'Adjustment Entry', 'Unpost Adjustment Entry', $refno, '', $oldStatus, 'Pending');
         } catch (\Throwable $e) {

@@ -14,6 +14,9 @@ use PDO;
 
 final class ProductRepository
 {
+    /** New item code prefixes start at this running number (e.g. ABC-100). */
+    private const FIRST_ITEM_CODE_NUMBER = 100;
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -596,6 +599,13 @@ SQL;
         $category = $this->strVal($payload['category'] ?? '');
         $pdo = $this->db->pdo();
         $prefix = $this->strVal($payload['product_code_prefix'] ?? '');
+        if ($prefix !== '') {
+            // "Add New Code" with an existing prefix continues that prefix.
+            $prefix = $this->findItemCodePrefix($prefix) ?? $prefix;
+        } else {
+            // A bare prefix sent as the item code still needs a running number.
+            $prefix = $this->findItemCodePrefix($this->strVal($payload['item_code'] ?? '')) ?? '';
+        }
         $lockName = null;
 
         // Reserve the prefix before opening a transaction. With MySQL's default
@@ -621,15 +631,14 @@ SQL;
         }
 
         if ($prefix !== '') {
-            if (!empty($payload['create_product_code_prefix'])) {
-                $createPrefix = $pdo->prepare('INSERT INTO tblproduct_code (lname) VALUES (:name)');
-                $createPrefix->execute(['name' => $prefix]);
-            } else {
-                $findPrefix = $pdo->prepare('SELECT lid FROM tblproduct_code WHERE lname = :name LIMIT 1');
-                $findPrefix->execute(['name' => $prefix]);
-                if ($findPrefix->fetchColumn() === false) {
+            $findPrefix = $pdo->prepare('SELECT lid FROM tblproduct_code WHERE lname = :name LIMIT 1');
+            $findPrefix->execute(['name' => $prefix]);
+            if ($findPrefix->fetchColumn() === false) {
+                if (empty($payload['create_product_code_prefix'])) {
                     throw new InvalidArgumentException('Select a valid item code prefix');
                 }
+                $createPrefix = $pdo->prepare('INSERT INTO tblproduct_code (lname) VALUES (:name)');
+                $createPrefix->execute(['name' => $prefix]);
             }
 
         }
@@ -743,11 +752,46 @@ SQL);
         return $item ?? ['id' => $session];
     }
 
+    /**
+     * Matches a typed value to a saved prefix, allowing the trailing dash to be
+     * left out ("qk3" finds "QK3-").
+     */
+    private function findItemCodePrefix(string $value): ?string
+    {
+        if ($value === '') {
+            return null;
+        }
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT lname FROM tblproduct_code WHERE lname IN (:exact, :dashed)
+             ORDER BY CHAR_LENGTH(lname) ASC, lid ASC LIMIT 1'
+        );
+        $stmt->execute(['exact' => $value, 'dashed' => $value . '-']);
+        $prefix = $stmt->fetchColumn();
+        return $prefix === false ? null : (string) $prefix;
+    }
+
+    /** Finds the saved prefix of a complete, numbered item code such as QK3-216 or QKM2-001A. */
+    private function findNumberedItemCodePrefix(string $itemCode): ?string
+    {
+        $stmt = $this->db->pdo()->prepare(<<<'SQL'
+SELECT lname
+FROM tblproduct_code
+WHERE COALESCE(lname, '') <> ''
+  AND LEFT(:item_code, CHAR_LENGTH(lname)) = lname
+  AND SUBSTRING(:item_code_suffix, CHAR_LENGTH(lname) + 1) REGEXP '^[0-9]+[A-Za-z]*$'
+ORDER BY CHAR_LENGTH(lname) DESC, lid ASC
+LIMIT 1
+SQL);
+        $stmt->execute(['item_code' => $itemCode, 'item_code_suffix' => $itemCode]);
+        $prefix = $stmt->fetchColumn();
+        return $prefix === false ? null : (string) $prefix;
+    }
+
     private function nextProductCodeNumber(PDO $pdo, string $prefix): int
     {
         // Legacy prefixes may have item codes before the generator table had rows.
         $counterStmt = $pdo->prepare(<<<'SQL'
-SELECT GREATEST(
+SELECT COALESCE(NULLIF(GREATEST(
     COALESCE((SELECT MAX(lctr) FROM tblproduct_code_generator WHERE lcode = :generator_code), 0),
     COALESCE((
         SELECT MAX(CAST(SUBSTRING(litemcode, CHAR_LENGTH(lproduct_code) + 1) AS UNSIGNED))
@@ -756,20 +800,25 @@ SELECT GREATEST(
           AND LEFT(litemcode, CHAR_LENGTH(lproduct_code)) = lproduct_code
           AND SUBSTRING(litemcode, CHAR_LENGTH(lproduct_code) + 1) REGEXP '^[0-9]+$'
     ), 0)
-) + 1
+), 0) + 1, :first_number)
 SQL);
-        $counterStmt->execute(['generator_code' => $prefix, 'item_prefix' => $prefix]);
+        $counterStmt->execute([
+            'generator_code' => $prefix,
+            'item_prefix' => $prefix,
+            'first_number' => self::FIRST_ITEM_CODE_NUMBER,
+        ]);
         return (int) $counterStmt->fetchColumn();
     }
 
     /** @return array{code_prefixes: array<int, array{id: int, name: string, next_item_code: string}>, price_groups: array<int, array{name: string, type: string}>} */
     public function getProductCreateOptions(int $mainId): array
     {
-        $stmt = $this->db->pdo()->query(<<<'SQL'
+        $firstNumber = self::FIRST_ITEM_CODE_NUMBER;
+        $stmt = $this->db->pdo()->query(<<<SQL
 SELECT
     codes.lid AS id,
     COALESCE(codes.lname, '') AS name,
-    CONCAT(codes.lname, GREATEST(
+    CONCAT(codes.lname, COALESCE(NULLIF(GREATEST(
         COALESCE((
             SELECT MAX(generator.lctr)
             FROM tblproduct_code_generator generator
@@ -780,9 +829,9 @@ SELECT
             FROM tblinventory_item item
             WHERE item.lproduct_code = codes.lname
               AND LEFT(item.litemcode, CHAR_LENGTH(item.lproduct_code)) = item.lproduct_code
-              AND SUBSTRING(item.litemcode, CHAR_LENGTH(item.lproduct_code) + 1) REGEXP '^[0-9]+$'
+              AND SUBSTRING(item.litemcode, CHAR_LENGTH(item.lproduct_code) + 1) REGEXP '^[0-9]+\$'
         ), 0)
-    ) + 1) AS next_item_code
+    ), 0) + 1, {$firstNumber})) AS next_item_code
 FROM tblproduct_code codes
 WHERE COALESCE(codes.lname, '') <> ''
 ORDER BY codes.lname ASC, codes.lid ASC
@@ -957,6 +1006,31 @@ SQL);
             return null;
         }
 
+        // Item codes always carry a running number: an unchanged code is left
+        // alone, a prefix gets its next number, anything unnumbered is refused.
+        $newCodePrefix = null;
+        if (array_key_exists('item_code', $payload)) {
+            $itemCode = $this->strVal($payload['item_code']);
+            $currentCode = $this->strVal($existing['item_code'] ?? '');
+            if ($itemCode === $currentCode) {
+                unset($payload['item_code']);
+            } elseif (($typedPrefix = $this->findItemCodePrefix($itemCode)) !== null) {
+                // As in the old system, choosing the product's current prefix keeps its number.
+                if ($this->findNumberedItemCodePrefix($currentCode) !== $typedPrefix) {
+                    $newCodePrefix = $typedPrefix;
+                }
+                unset($payload['item_code']);
+            } else {
+                $codePrefix = $this->findNumberedItemCodePrefix($itemCode);
+                if ($codePrefix === null) {
+                    throw new InvalidArgumentException('Clear the item code and select an item code prefix to assign the next number.');
+                }
+                if (strcasecmp($itemCode, $currentCode) !== 0) {
+                    $this->assertNoDuplicateCatalogProduct($mainId, $itemCode);
+                }
+            }
+        }
+
         $sets = [];
         $params = [
             'main_id' => $mainId,
@@ -1005,6 +1079,19 @@ SQL);
         if (array_key_exists('status', $payload)) {
             $sets[] = 'lstatus = :p_lstatus';
             $params['p_lstatus'] = $this->mapStatusToLegacy($payload['status']);
+        }
+
+        if (isset($codePrefix)) {
+            $sets[] = 'lproduct_code = :p_lproduct_code';
+            $params['p_lproduct_code'] = $codePrefix;
+        }
+
+        if ($newCodePrefix !== null) {
+            $assigned = $this->regenerateProductItemCode($mainId, $productSession, $newCodePrefix, (int) ($payload['user_id'] ?? 0));
+            if ($assigned === null) {
+                return null;
+            }
+            $payload['item_code'] = $assigned['item_code'];
         }
 
         if (count($sets) > 0) {

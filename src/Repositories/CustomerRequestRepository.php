@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DiscountTrail;
 use App\Support\Exceptions\HttpException;
 use PDO;
 use Throwable;
@@ -98,8 +99,19 @@ final class CustomerRequestRepository
             throw new HttpException(422, 'Invalid request kind');
         }
         $id = bin2hex(random_bytes(16));
-        $stmt = $this->db->pdo()->prepare('INSERT INTO customer_requests (id, main_id, contact_id, kind, payload, baseline, submitted_by) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        $stmt->execute([$id, $mainId, $contactId, $kind, json_encode($payload, JSON_THROW_ON_ERROR), json_encode($baseline, JSON_THROW_ON_ERROR), $userId]);
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('INSERT INTO customer_requests (id, main_id, contact_id, kind, payload, baseline, submitted_by) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $stmt->execute([$id, $mainId, $contactId, $kind, json_encode($payload, JSON_THROW_ON_ERROR), json_encode($baseline, JSON_THROW_ON_ERROR), $userId]);
+            if ($kind === 'discount') {
+                $this->recordDiscount($mainId, $userId, $customer, $payload, 'Requested', 'None', $payload['reason']);
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
         return ['id' => $id, 'status' => 'pending'];
     }
 
@@ -235,11 +247,25 @@ final class CustomerRequestRepository
             $stmt->execute([$decision, $reviewer, $note, $createdContactId ?? $contactId, $id, $mainId]);
             $audit = $pdo->prepare('INSERT INTO tblaudit_trail (lmain_id,luser_id,lpage,laction,lrefno,ldatetime) VALUES (?,?,?,?,?,NOW())');
             $audit->execute([$mainId, $reviewer, 'Customer Requests', ucfirst($decision) . ' ' . $request['kind'], $id]);
+            if ($request['kind'] === 'discount') {
+                $payload = json_decode($request['payload'], true, 512, JSON_THROW_ON_ERROR);
+                $this->recordDiscount($mainId, $reviewer, $this->customer($mainId, $contactId), $payload, ucfirst($decision), 'Pending', $note !== '' ? $note : (string) ($payload['reason'] ?? ''));
+            }
             $pdo->commit();
             return ['id' => $id, 'status' => $decision, 'contact_id' => $createdContactId ?? $contactId];
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
+    }
+
+    /** @param array<string, mixed> $customer @param array<string, mixed> $payload */
+    private function recordDiscount(int $mainId, int $userId, array $customer, array $payload, string $verb, string $old, string $reason): void
+    {
+        $name = trim((string) ($customer['company'] ?? ''));
+        (new DiscountTrail($this->db, $mainId, $userId))->setting(
+            'Customer Requests', 'Discount ' . $verb, trim((string) ($customer['customer_code'] ?? '')) ?: $name,
+            $old, (float) $payload['discount_percentage'] . '% ' . strtolower($verb), $name . '.', $reason
+        );
     }
 }

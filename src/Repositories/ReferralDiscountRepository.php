@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DiscountTrail;
 use App\Support\PostedSalesDocumentSql;
 use PDO;
 use RuntimeException;
@@ -127,15 +128,29 @@ final class ReferralDiscountRepository
             'INSERT INTO referral_discount_settings (main_id, name, percentage, validity_months, active, updated_by, updated_at)
              VALUES (:main_id, :name, :percentage, :validity, :active, :user_id, :updated_at) ' . $upsert
         );
-        $stmt->execute([
-            'main_id' => $mainId,
-            'name' => $name,
-            'percentage' => $percentage,
-            'validity' => $validity,
-            'active' => $active ? 1 : 0,
-            'user_id' => $userId > 0 ? $userId : null,
-            'updated_at' => date('Y-m-d H:i:s'),
-        ]);
+        $pdo->beginTransaction();
+        try {
+            $stmt->execute([
+                'main_id' => $mainId,
+                'name' => $name,
+                'percentage' => $percentage,
+                'validity' => $validity,
+                'active' => $active ? 1 : 0,
+                'user_id' => $userId > 0 ? $userId : null,
+                'updated_at' => date('Y-m-d H:i:s'),
+            ]);
+            $text = static fn(array $s): string => sprintf('%s%%, %d months, %s', rtrim(rtrim(number_format($s['percentage'], 2, '.', ''), '0'), '.'), $s['validity_months'], $s['active'] ? 'on' : 'off');
+            $saved = $this->getSettings($mainId);
+            $renamed = $saved['name'] !== $current['name'] ? 'Renamed from ' . $current['name'] . '.' : '';
+            (new DiscountTrail($this->db, $mainId, $userId))->setting(
+                'Referral Discount', 'Discount Rule Changed', $saved['name'],
+                $text($current), $text($saved) . ($renamed !== '' ? ' (renamed)' : ''), $renamed
+            );
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
 
         return $this->getSettings($mainId);
     }
@@ -227,14 +242,22 @@ final class ReferralDiscountRepository
             'INSERT INTO customer_referrals (main_id, referrer_customer_id, referred_customer_id, created_by, created_at)
              VALUES (:main_id, :referrer, :referred, :user_id, :created_at)'
         );
-        $insert->execute([
-            'main_id' => $mainId,
-            'referrer' => $referrerId,
-            'referred' => $referredId,
-            'user_id' => $userId > 0 ? $userId : null,
-            'created_at' => date('Y-m-d H:i:s'),
-        ]);
-        $id = (int) $pdo->lastInsertId();
+        $pdo->beginTransaction();
+        try {
+            $insert->execute([
+                'main_id' => $mainId,
+                'referrer' => $referrerId,
+                'referred' => $referredId,
+                'user_id' => $userId > 0 ? $userId : null,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            $id = (int) $pdo->lastInsertId();
+            $this->recordReferral($mainId, $userId, $id, 'Referral Added');
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
         foreach ($this->listForReferrer($mainId, $referrerId) as $row) {
             if ($row['id'] === $id) {
                 return $row;
@@ -249,10 +272,19 @@ final class ReferralDiscountRepository
         if ($this->activeUsage($mainId, $referralId) !== null) {
             throw new RuntimeException('This referral discount was already used and cannot be removed.');
         }
-        $delete = $this->db->pdo()->prepare('DELETE FROM customer_referrals WHERE main_id = :main_id AND id = :id');
-        $delete->execute(['main_id' => $mainId, 'id' => $referralId]);
-        if ($delete->rowCount() === 0) {
-            throw new RuntimeException('Referral not found.');
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $this->recordReferral($mainId, 0, $referralId, 'Referral Removed');
+            $delete = $pdo->prepare('DELETE FROM customer_referrals WHERE main_id = :main_id AND id = :id');
+            $delete->execute(['main_id' => $mainId, 'id' => $referralId]);
+            if ($delete->rowCount() === 0) {
+                throw new RuntimeException('Referral not found.');
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
         }
     }
 
@@ -268,7 +300,7 @@ final class ReferralDiscountRepository
      *
      * @return int referral rows of the duplicate that were moved or removed
      */
-    public function mergeCustomers(int $mainId, string $survivorId, string $duplicateId): int
+    public function mergeCustomers(int $mainId, int $userId, string $survivorId, string $duplicateId): int
     {
         $plan = $this->planMerge($mainId, $survivorId, $duplicateId, true);
         if ($plan['blocker'] !== null) {
@@ -277,6 +309,7 @@ final class ReferralDiscountRepository
         $pdo = $this->db->pdo();
         $delete = $pdo->prepare('DELETE FROM customer_referrals WHERE main_id = :main_id AND id = :id');
         foreach ($plan['remove'] as $id) {
+            $this->recordReferral($mainId, $userId, $id, 'Referral Removed');
             $delete->execute(['main_id' => $mainId, 'id' => $id]);
         }
         foreach (['referrer_customer_id', 'referred_customer_id'] as $column) {
@@ -335,6 +368,29 @@ final class ReferralDiscountRepository
             'duplicate_rows' => $duplicateRows,
             'blocker' => $blocker,
         ];
+    }
+
+    /** A noted referral is what earns the referral discount, so adding or removing one is recorded. */
+    private function recordReferral(int $mainId, int $userId, int $referralId, string $action): void
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT COALESCE(a.lcompany, \'\') AS referrer, COALESCE(b.lcompany, \'\') AS referred
+             FROM customer_referrals r
+             LEFT JOIN tblpatient a ON a.lsessionid = r.referrer_customer_id
+             LEFT JOIN tblpatient b ON b.lsessionid = r.referred_customer_id
+             WHERE r.main_id = :main_id AND r.id = :id LIMIT 1'
+        );
+        $stmt->execute(['main_id' => $mainId, 'id' => $referralId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return;
+        }
+        $added = $action === 'Referral Added';
+        (new DiscountTrail($this->db, $mainId, $userId))->setting(
+            'Referral Discount', $action, (string) $row['referrer'],
+            $added ? 'None' : 'Referred ' . $row['referred'], $added ? 'Referred ' . $row['referred'] : 'None',
+            'Referred customer: ' . $row['referred'] . '.'
+        );
     }
 
     /**

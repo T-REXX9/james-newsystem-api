@@ -92,7 +92,7 @@ final class LoyaltyDiscountController
             'start_date' => ($body['start_date'] ?? null) ?: null,
             'end_date' => ($body['end_date'] ?? null) ?: null,
             'created_by' => trim((string) ($body['created_by'] ?? '')),
-        ]);
+        ], $mainId);
     }
 
     public function update(array $params = [], array $query = [], array $body = []): array
@@ -211,7 +211,7 @@ final class LoyaltyDiscountController
             }
         }
 
-        $updated = $this->repo->updateRule($id, $updates);
+        $updated = $this->repo->updateRule($id, $updates, $mainId);
 
         return $updated;
     }
@@ -228,7 +228,7 @@ final class LoyaltyDiscountController
             throw new HttpException(422, 'ruleId is required');
         }
 
-        $ok = $this->repo->deleteRule($id);
+        $ok = $this->repo->deleteRule($id, $mainId);
         if (!$ok) {
             throw new HttpException(404, 'Loyalty discount rule not found');
         }
@@ -256,7 +256,7 @@ final class LoyaltyDiscountController
         }
 
         $isActive = filter_var($body['is_active'], FILTER_VALIDATE_BOOL);
-        $updated = $this->repo->updateStatus($id, $isActive);
+        $updated = $this->repo->updateStatus($id, $isActive, $mainId);
         if ($updated === null) {
             throw new HttpException(404, 'Loyalty discount rule not found');
         }

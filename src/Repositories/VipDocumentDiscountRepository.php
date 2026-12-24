@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Database;
+use App\Support\DiscountTrail;
 use App\Support\VipDocumentDiscount;
 use App\Support\PostedSalesDocumentSql;
 use App\Support\VipStanding;
@@ -30,6 +31,7 @@ final class VipDocumentDiscountRepository
         $exists->execute(['table_name' => 'tblvip_document_discount']);
         if ($exists->fetchColumn()) {
             $this->ensureDisabledColumn();
+            DiscountTrail::ensureColumns($this->db);
             return;
         }
 

@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Support\AccountingReadGuard;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use App\Support\IncidentReportOrderStore;
 use App\Support\SalesReturnIncidentLinkStore;
 use PDO;
@@ -435,6 +436,7 @@ SQL;
         $pdo = $this->db->pdo();
         $incidentLinks = $this->incidentLinks();
         $incidentLinks->ensureTable();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->beginTransaction();
         try {
             $refno = $this->generateRefno();
@@ -527,6 +529,8 @@ SQL);
             // Case 189: every sales return must reference the customer's incident report.
             $incidentLinks->link($pdo, $mainId, $refno, $customerId, (string) ($payload['incident_report_id'] ?? ''), $userId);
 
+            $trail = (new DiscountTrail($this->db, $mainId, $userId));
+            $trail->salesReturn(null, $trail->returnState($refno));
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Return Entry', 'Create Sales Return Entry', $refno);
             $this->fillItemsFromIncidentReport($mainId, $userId, $refno, (string) ($payload['incident_report_id'] ?? ''));
@@ -699,12 +703,15 @@ SQL);
         $setSql = implode(', ', $sets);
         $sql = "UPDATE tblcredit_memo SET {$setSql} WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id";
         $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $currentDiscount = (float) ($current['ldiscount_amt'] ?? 0);
         $discountTyped = array_key_exists('discount_amt', $payload)
             && abs((float) $payload['discount_amt'] - $currentDiscount) >= 0.005;
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $userId));
+            $before = $trail->returnState($refno);
             $discountBefore = $this->returnedDocumentDiscount($refno);
             $stmt = $pdo->prepare($sql);
             foreach ($params as $key => $value) {
@@ -718,6 +725,7 @@ SQL);
             if (!$discountTyped) {
                 $this->refreshDocumentDiscount($refno, $discountBefore);
             }
+            $trail->salesReturn($before, $trail->returnState($refno));
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
@@ -983,9 +991,12 @@ INSERT INTO tblcredit_return_item (
     :ltransaction_item_id, :ldiscount, :lremark, :created_at
 )
 SQL);
+        DiscountTrail::ensureColumns($this->db);
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)));
+            $before = $trail->returnState($refno);
             $discountBefore = $this->returnedDocumentDiscount($refno);
             $insert->execute([
                 'lrefno' => $refno,
@@ -1007,6 +1018,7 @@ SQL);
             ]);
             $newId = (int) $pdo->lastInsertId();
             $this->refreshDocumentDiscount($refno, $discountBefore);
+            $trail->salesReturn($before, $trail->returnState($refno));
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
@@ -1052,13 +1064,17 @@ SQL);
             throw new RuntimeException('Cannot delete item from a posted credit memo');
         }
 
+        DiscountTrail::ensureColumns($this->db);
         (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, 0));
+            $before = $trail->returnState((string) $row['lrefno']);
             $discountBefore = $this->returnedDocumentDiscount((string) $row['lrefno']);
             $del = $pdo->prepare('DELETE FROM tblcredit_return_item WHERE lid = :item_id');
             $del->execute(['item_id' => $itemId]);
             $this->refreshDocumentDiscount((string) $row['lrefno'], $discountBefore);
+            $trail->salesReturn($before, $trail->returnState((string) $row['lrefno']));
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
@@ -1072,6 +1088,7 @@ SQL);
         $pdo = $this->db->pdo();
         $incidentLinks = $this->incidentLinks();
         $incidentLinks->ensureTable();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
         $pdo->beginTransaction();
         try {
@@ -1090,6 +1107,8 @@ SQL);
                 throw new RuntimeException('Only pending credit memos can be deleted');
             }
 
+            $trail = (new DiscountTrail($this->db, $mainId, 0));
+            $before = $trail->returnState($refno);
             $items = $pdo->prepare(<<<'SQL'
 DELETE cri
 FROM tblcredit_return_item cri
@@ -1118,6 +1137,7 @@ SQL);
             // Free the incident report so another sales return can use it.
             $incidentLinks->unlink($pdo, $mainId, $refno);
 
+            $trail->salesReturn($before, null);
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
@@ -1135,8 +1155,11 @@ SQL);
         $pdo = $this->db->pdo();
         $incidentLinks = $this->incidentLinks();
         $incidentLinks->ensureTable();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $userId));
+            $before = $trail->returnState($refno);
             // 1. Load CM header
             $cmStmt = $pdo->prepare(
                 'SELECT * FROM tblcredit_memo WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id LIMIT 1'
@@ -1272,6 +1295,7 @@ SQL);
                 ]);
             }
 
+            $trail->salesReturn($before, $trail->returnState($refno));
             $pdo->commit();
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Return Entry', 'Post Sales Return Entry', $refno);
             return $this->show($mainId, $refno) ?? [];
@@ -1288,8 +1312,11 @@ SQL);
     public function unpost(int $mainId, int $userId, string $refno): array
     {
         $pdo = $this->db->pdo();
+        DiscountTrail::ensureColumns($this->db);
         $pdo->beginTransaction();
         try {
+            $trail = (new DiscountTrail($this->db, $mainId, $userId));
+            $before = $trail->returnState($refno);
             $cmStmt = $pdo->prepare(
                 'SELECT lstatus FROM tblcredit_memo WHERE lrefno = :refno AND CAST(COALESCE(lmainid, 0) AS SIGNED) = :main_id LIMIT 1'
             );
@@ -1316,6 +1343,7 @@ SQL);
             $pdo->prepare('DELETE FROM tblinventory_logs WHERE lrefno = :refno')
                 ->execute(['refno' => $refno]);
 
+            $trail->salesReturn($before, $trail->returnState($refno));
             $pdo->commit();
             return $this->show($mainId, $refno) ?? [];
         } catch (\Throwable $e) {

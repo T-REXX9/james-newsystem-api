@@ -299,12 +299,47 @@ SQL)->execute([
     $newProduct = $newCreated['body']['data'] ?? [];
     $newSession = (string) ($newProduct['id'] ?? '');
     if ($newSession !== '') $sessions[] = $newSession;
-    pc_assert(($newProduct['item_code'] ?? null) === $newPrefix . '1', 'new prefix starts its own running number at 1', $passed, $failed, $errors);
+    pc_assert(($newProduct['item_code'] ?? null) === $newPrefix . '100', 'new prefix starts its own running number at 100', $passed, $failed, $errors);
     $newSaved = $pdo->prepare('SELECT litemcode, lproduct_code FROM tblinventory_item WHERE lsession = :session AND lmain_id = :main_id');
     $newSaved->execute(['session' => $newSession, 'main_id' => $mainId]);
     $newRow = $newSaved->fetch(PDO::FETCH_ASSOC) ?: [];
-    pc_assert(($newRow['litemcode'] ?? null) === $newPrefix . '1', 'new code is persisted in the legacy item-code column', $passed, $failed, $errors);
+    pc_assert(($newRow['litemcode'] ?? null) === $newPrefix . '100', 'new code is persisted in the legacy item-code column', $passed, $failed, $errors);
     pc_assert(($newRow['lproduct_code'] ?? null) === $newPrefix, 'new prefix is persisted in the legacy product-code column', $passed, $failed, $errors);
+
+    // A typed prefix must never be saved as a bare, unnumbered item code.
+    $itemUrl = "{$API_BASE}/api/v1/products/" . rawurlencode($newSession);
+    $patchCode = static fn(string $code): array => pc_request('PATCH', $itemUrl, ['main_id' => $mainId, 'user_id' => $userId, 'item_code' => $code]);
+    $savedCode = static function () use ($newSaved, $newSession, $mainId): array {
+        $newSaved->execute(['session' => $newSession, 'main_id' => $mainId]);
+        return $newSaved->fetch(PDO::FETCH_ASSOC) ?: [];
+    };
+    $patchCode($newPrefix . '100');
+    pc_assert($savedCode() === ['litemcode' => $newPrefix . '100', 'lproduct_code' => $newPrefix], 'saving an unchanged item code keeps it', $passed, $failed, $errors);
+    $patchCode($newPrefix);
+    pc_assert($savedCode() === ['litemcode' => $newPrefix . '100', 'lproduct_code' => $newPrefix], 'typing the product\'s current prefix keeps its number', $passed, $failed, $errors);
+    $typed = $patchCode(strtolower(rtrim($prefix, '-')));
+    pc_assert(($typed['body']['data']['item_code'] ?? null) === $prefix . '129', 'editing to a bare prefix assigns its next running number', $passed, $failed, $errors);
+    pc_assert($savedCode() === ['litemcode' => $prefix . '129', 'lproduct_code' => $prefix], 'editing to a bare prefix saves the numbered code and prefix', $passed, $failed, $errors);
+    foreach (['' => 'blank', $prefix . 'X' => 'unnumbered', $prefix . '122' => 'duplicate'] as $badCode => $label) {
+        $rejected = $patchCode((string) $badCode);
+        pc_assert($rejected['http_code'] === 422 && ($savedCode()['litemcode'] ?? null) === $prefix . '129', "editing to a {$label} item code is rejected", $passed, $failed, $errors);
+    }
+    // Repair path for a product already saved with a bare code.
+    $pdo->prepare('UPDATE tblinventory_item SET litemcode = ? WHERE lsession = ?')->execute([rtrim($prefix, '-'), $newSession]);
+    $repaired = $patchCode($prefix);
+    pc_assert(($repaired['body']['data']['item_code'] ?? null) === $prefix . '130', 'a saved bare code is ignored by numbering and can be corrected', $passed, $failed, $errors);
+
+    foreach ([
+        'a bare item_code' => ['item_code' => rtrim($prefix, '-')],
+        'Add New Code with an existing prefix' => ['product_code_prefix' => strtolower(rtrim($prefix, '-')), 'create_product_code_prefix' => true],
+    ] as $label => $codeFields) {
+        $expected = $prefix . ($label === 'a bare item_code' ? '131' : '132');
+        $bare = pc_request('POST', "{$API_BASE}/api/v1/products", $codeFields + [
+            'main_id' => $mainId, 'user_id' => $userId, 'part_no' => $newPartNo, 'description' => 'Bare prefix create test', 'status' => 'Active',
+        ]);
+        if (!empty($bare['body']['data']['id'])) $sessions[] = (string) $bare['body']['data']['id'];
+        pc_assert(($bare['body']['data']['item_code'] ?? null) === $expected, "creating with {$label} continues the running number", $passed, $failed, $errors);
+    }
 } finally {
     foreach ($sessions as $session) {
         $pdo->prepare('DELETE FROM tblinventory_price WHERE linv_refno = ?')->execute([$session]);
@@ -314,6 +349,8 @@ SQL)->execute([
     }
     $pdo->prepare('DELETE FROM tblproduct_code_generator WHERE lcode = ?')->execute([$prefix]);
     $pdo->prepare('DELETE FROM tblproduct_code WHERE lname = ?')->execute([$prefix]);
+    $pdo->prepare('DELETE FROM tblproduct_code WHERE lname = ?')->execute([strtolower(rtrim($prefix, '-'))]);
+    $pdo->prepare('DELETE FROM tblproduct_code_generator WHERE lcode = ?')->execute([strtolower(rtrim($prefix, '-'))]);
     $pdo->prepare('DELETE FROM tblproduct_code_generator WHERE lcode = ?')->execute([$newPrefix]);
     $pdo->prepare('DELETE FROM tblproduct_code WHERE lname = ?')->execute([$newPrefix]);
 }

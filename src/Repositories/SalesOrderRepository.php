@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Repositories\NotificationsRepository;
 use App\Support\AuditTrailWriter;
+use App\Support\DiscountTrail;
 use App\Support\SalesDocumentNumberReuse;
 use App\Support\SalesDocumentGuard;
 use App\Support\VipDocumentDiscount;
@@ -376,6 +377,7 @@ SQL;
             $summary['grand_total'] += (float) ($item['amount'] ?? 0);
         }
 
+        $order['discount_remarks'] = DiscountTrail::remarksOf($this->db, $mainId, 'sales_order', (string) ($order['sales_refno'] ?? ''));
         $order = (new VipDocumentDiscountRepository($this->db))->attach(
             $order,
             'sales_order',
@@ -464,6 +466,7 @@ SQL;
                 throw new RuntimeException('Sales order not found');
             }
 
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('sales_order', $orderRefno);
             $vipPayload = $inquiryRepository->resolveVipPayloadForInquiry($mainId, $inquiryRefno, $inquiry);
             $previous = $vipRepository->get('sales_order', $orderRefno);
             $orderTotal = (float) ($order['summary']['grand_total'] ?? 0);
@@ -486,6 +489,7 @@ SQL;
                 $vipPayload
             );
             $current = $vipRepository->get('sales_order', $orderRefno);
+            $trail->close();
             $pdo->commit();
 
             (new AuditTrailWriter($pdo))->write(
@@ -538,11 +542,22 @@ SQL;
         $this->assertInvoiceItemLimit($customer, $items);
 
         $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
         $pdo->beginTransaction();
         try {
             $salesRefno = trim((string) ($payload['sales_refno'] ?? ''));
             if ($salesRefno === '') {
                 $salesRefno = date('YmdHis') . random_int(10000, 99999);
+            }
+
+            $inquiryRef = trim((string) ($payload['inquiry_refno'] ?? $payload['inquiry_id'] ?? ''));
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))
+                ->watch('sales_inquiry', $inquiryRef)
+                ->watch('sales_order', $salesRefno);
+            if ($inquiryRef !== '') {
+                $trail->copiedFrom('sales_order', $salesRefno, 'sales_inquiry', $inquiryRef);
+            } else {
+                $trail->setByStaff('vip', 'referral');
             }
 
             $salesNo = trim((string) ($payload['sales_no'] ?? ''));
@@ -617,40 +632,40 @@ SQL;
             }
 
             (new AuditTrailWriter($pdo))->write($mainId, $userId, 'Sales Order', 'Create', $salesRefno);
+            // Save the discount and its record together with the order.
+            $record = $this->getSalesOrder($mainId, $salesRefno);
+            if ($record === null) {
+                throw new RuntimeException('Failed to create sales order');
+            }
+
+            $grandTotal = (float) ($record['summary']['grand_total'] ?? 0);
+            if ($inquiryRef !== '') {
+                (new VipDocumentDiscountRepository($this->db))->copyTo(
+                    $mainId,
+                    'sales_inquiry',
+                    $inquiryRef,
+                    'sales_order',
+                    $salesRefno,
+                    $contactId,
+                    (string) ($record['order']['sales_date'] ?? ''),
+                    $grandTotal
+                );
+            } elseif (array_key_exists('vip_applied', $payload) || array_key_exists('vip_tier', $payload)) {
+                (new VipDocumentDiscountRepository($this->db))->upsertFromPayload(
+                    $mainId,
+                    'sales_order',
+                    $salesRefno,
+                    $contactId,
+                    (string) ($record['order']['sales_date'] ?? ''),
+                    $grandTotal,
+                    $payload
+                );
+            }
+            $trail->close();
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
             throw $e;
-        }
-
-        $record = $this->getSalesOrder($mainId, $salesRefno);
-        if ($record === null) {
-            throw new RuntimeException('Failed to create sales order');
-        }
-
-        $grandTotal = (float) ($record['summary']['grand_total'] ?? 0);
-        $inquiryRef = trim((string) ($payload['inquiry_refno'] ?? $payload['inquiry_id'] ?? ''));
-        if ($inquiryRef !== '') {
-            (new VipDocumentDiscountRepository($this->db))->copyTo(
-                $mainId,
-                'sales_inquiry',
-                $inquiryRef,
-                'sales_order',
-                $salesRefno,
-                $contactId,
-                (string) ($record['order']['sales_date'] ?? ''),
-                $grandTotal
-            );
-        } elseif (array_key_exists('vip_applied', $payload) || array_key_exists('vip_tier', $payload)) {
-            (new VipDocumentDiscountRepository($this->db))->upsertFromPayload(
-                $mainId,
-                'sales_order',
-                $salesRefno,
-                $contactId,
-                (string) ($record['order']['sales_date'] ?? ''),
-                $grandTotal,
-                $payload
-            );
         }
 
         return $this->getSalesOrder($mainId, $salesRefno) ?? $record;
@@ -684,112 +699,151 @@ SQL;
         $status = $this->normalizeSubmitStatus((string) ($payload['status'] ?? (string) ($order['status'] ?? 'Pending')));
         $transactionStatus = $this->normalizeTransactionStatus((string) ($payload['transaction_status'] ?? (string) ($order['transaction_status'] ?? $status)));
 
-        $sql = <<<SQL
-UPDATE tbltransaction
-SET
-    ldate = :ldate,
-    ltime = :ltime,
-    lcustomerid = :lcustomerid,
-    lcompany = :lcompany,
-    lsales_person = :lsales_person,
-    lsales_person_id = :lsales_person_id,
-    lsales_address = :lsales_address,
-    lmy_refno = :lmy_refno,
-    lyour_refno = :lyour_refno,
-    lshipped = :lshipped,
-    lprice_group = :lprice_group,
-    lcredit_limit = :lcredit_limit,
-    lpromissory_note = :lpromissory_note,
-    lpo_no = :lpo_no,
-    lnote = :lnote,
-    lterms = :lterms,
-    lterm_condition = :lterm_condition,
-    lsubmitstat = :lsubmitstat,
-    ltransaction_status = :ltransaction_status,
-    lcancel = :lcancel,
-    linquiry_refno = :linquiry_refno,
-    linquiry_no = :linquiry_no,
-    lurgency = :lurgency,
-    lurgency_date = :lurgency_date
-WHERE lmain_id = :lmain_id
-  AND (lrefno = :lrefno_by_ref OR lid = CAST(:lrefno_by_id AS UNSIGNED))
-SQL;
-        $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute([
-            'ldate' => $salesDate,
-            'ltime' => $this->normalizeTime((string) ($payload['sales_time'] ?? (string) ($order['sales_time'] ?? date('H:i:s')))),
-            'lcustomerid' => (string) ($payload['contact_id'] ?? $order['contact_id'] ?? ''),
-            'lcompany' => (string) ($payload['customer_company'] ?? $order['customer_company'] ?? ''),
-            'lsales_person' => (string) ($payload['sales_person'] ?? $order['sales_person'] ?? ''),
-            'lsales_person_id' => (string) ($payload['sales_person_id'] ?? $order['sales_person_id'] ?? ''),
-            'lsales_address' => (string) ($payload['delivery_address'] ?? $order['delivery_address'] ?? ''),
-            'lmy_refno' => (string) ($payload['reference_no'] ?? $order['reference_no'] ?? ''),
-            'lyour_refno' => (string) ($payload['customer_reference'] ?? $order['customer_reference'] ?? ''),
-            'lshipped' => (string) ($payload['send_by'] ?? $order['send_by'] ?? ''),
-            'lprice_group' => (string) ($payload['price_group'] ?? $order['price_group'] ?? ''),
-            'lcredit_limit' => isset($payload['credit_limit']) ? (float) $payload['credit_limit'] : (float) ($order['credit_limit'] ?? 0),
-            'lpromissory_note' => (string) ($payload['promise_to_pay'] ?? $order['promise_to_pay'] ?? ''),
-            'lpo_no' => (string) ($payload['po_number'] ?? $order['po_number'] ?? ''),
-            'lnote' => (string) ($payload['remarks'] ?? $order['remarks'] ?? ''),
-            'lterms' => (string) ($payload['terms'] ?? $order['terms'] ?? ''),
-            'lterm_condition' => (string) ($payload['terms_condition'] ?? $order['terms_condition'] ?? ''),
-            'lsubmitstat' => $status,
-            'ltransaction_status' => $transactionStatus,
-            'lcancel' => $status === 'Cancelled' ? 1 : 0,
-            'linquiry_refno' => (string) ($payload['inquiry_refno'] ?? $order['inquiry_refno'] ?? ''),
-            'linquiry_no' => (string) ($payload['inquiry_no'] ?? $order['inquiry_no'] ?? ''),
-            'lurgency' => (string) ($payload['urgency'] ?? $order['urgency'] ?? ''),
-            'lurgency_date' => $this->normalizeNullableDate((string) ($payload['urgency_date'] ?? $order['urgency_date'] ?? '')),
-            'lmain_id' => (string) $mainId,
-            'lrefno_by_ref' => $salesRefno,
-            'lrefno_by_id' => $salesRefno,
-        ]);
-
-        if (is_array($payload['items'] ?? null)) {
-            $deleteStmt = $this->db->pdo()->prepare('DELETE FROM tbltransaction_item WHERE lrefno = :lrefno');
-            $deleteStmt->execute(['lrefno' => $order['sales_refno']]);
-
-            $items = $payload['items'];
-            foreach ($items as $item) {
-                if (!is_array($item)) {
-                    continue;
-                }
-                $itemUserId = isset($payload['user_id'])
-                    ? (int) $payload['user_id']
-                    : (int) ($order['user_id'] ?? 0);
-                if ($itemUserId <= 0) {
-                    $itemUserId = 1;
-                }
-                $this->insertItem($this->db->pdo(), $mainId, $itemUserId, $salesRefno, $salesDate, $item);
-            }
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
         }
+        try {
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('sales_order', (string) $order['sales_refno']);
+            $sql = <<<SQL
+    UPDATE tbltransaction
+    SET
+        ldate = :ldate,
+        ltime = :ltime,
+        lcustomerid = :lcustomerid,
+        lcompany = :lcompany,
+        lsales_person = :lsales_person,
+        lsales_person_id = :lsales_person_id,
+        lsales_address = :lsales_address,
+        lmy_refno = :lmy_refno,
+        lyour_refno = :lyour_refno,
+        lshipped = :lshipped,
+        lprice_group = :lprice_group,
+        lcredit_limit = :lcredit_limit,
+        lpromissory_note = :lpromissory_note,
+        lpo_no = :lpo_no,
+        lnote = :lnote,
+        lterms = :lterms,
+        lterm_condition = :lterm_condition,
+        lsubmitstat = :lsubmitstat,
+        ltransaction_status = :ltransaction_status,
+        lcancel = :lcancel,
+        linquiry_refno = :linquiry_refno,
+        linquiry_no = :linquiry_no,
+        lurgency = :lurgency,
+        lurgency_date = :lurgency_date
+    WHERE lmain_id = :lmain_id
+      AND (lrefno = :lrefno_by_ref OR lid = CAST(:lrefno_by_id AS UNSIGNED))
+    SQL;
+            $stmt = $this->db->pdo()->prepare($sql);
+            $stmt->execute([
+                'ldate' => $salesDate,
+                'ltime' => $this->normalizeTime((string) ($payload['sales_time'] ?? (string) ($order['sales_time'] ?? date('H:i:s')))),
+                'lcustomerid' => (string) ($payload['contact_id'] ?? $order['contact_id'] ?? ''),
+                'lcompany' => (string) ($payload['customer_company'] ?? $order['customer_company'] ?? ''),
+                'lsales_person' => (string) ($payload['sales_person'] ?? $order['sales_person'] ?? ''),
+                'lsales_person_id' => (string) ($payload['sales_person_id'] ?? $order['sales_person_id'] ?? ''),
+                'lsales_address' => (string) ($payload['delivery_address'] ?? $order['delivery_address'] ?? ''),
+                'lmy_refno' => (string) ($payload['reference_no'] ?? $order['reference_no'] ?? ''),
+                'lyour_refno' => (string) ($payload['customer_reference'] ?? $order['customer_reference'] ?? ''),
+                'lshipped' => (string) ($payload['send_by'] ?? $order['send_by'] ?? ''),
+                'lprice_group' => (string) ($payload['price_group'] ?? $order['price_group'] ?? ''),
+                'lcredit_limit' => isset($payload['credit_limit']) ? (float) $payload['credit_limit'] : (float) ($order['credit_limit'] ?? 0),
+                'lpromissory_note' => (string) ($payload['promise_to_pay'] ?? $order['promise_to_pay'] ?? ''),
+                'lpo_no' => (string) ($payload['po_number'] ?? $order['po_number'] ?? ''),
+                'lnote' => (string) ($payload['remarks'] ?? $order['remarks'] ?? ''),
+                'lterms' => (string) ($payload['terms'] ?? $order['terms'] ?? ''),
+                'lterm_condition' => (string) ($payload['terms_condition'] ?? $order['terms_condition'] ?? ''),
+                'lsubmitstat' => $status,
+                'ltransaction_status' => $transactionStatus,
+                'lcancel' => $status === 'Cancelled' ? 1 : 0,
+                'linquiry_refno' => (string) ($payload['inquiry_refno'] ?? $order['inquiry_refno'] ?? ''),
+                'linquiry_no' => (string) ($payload['inquiry_no'] ?? $order['inquiry_no'] ?? ''),
+                'lurgency' => (string) ($payload['urgency'] ?? $order['urgency'] ?? ''),
+                'lurgency_date' => $this->normalizeNullableDate((string) ($payload['urgency_date'] ?? $order['urgency_date'] ?? '')),
+                'lmain_id' => (string) $mainId,
+                'lrefno_by_ref' => $salesRefno,
+                'lrefno_by_id' => $salesRefno,
+            ]);
 
-        $auditUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
-        (new AuditTrailWriter($this->db->pdo()))->write($mainId, $auditUserId, 'Sales Order', 'Update', $salesRefno);
+            if (is_array($payload['items'] ?? null)) {
+                $deleteStmt = $this->db->pdo()->prepare('DELETE FROM tbltransaction_item WHERE lrefno = :lrefno');
+                $deleteStmt->execute(['lrefno' => $order['sales_refno']]);
 
-        return $this->getSalesOrder($mainId, $salesRefno);
+                $items = $payload['items'];
+                foreach ($items as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $itemUserId = isset($payload['user_id'])
+                        ? (int) $payload['user_id']
+                        : (int) ($order['user_id'] ?? 0);
+                    if ($itemUserId <= 0) {
+                        $itemUserId = 1;
+                    }
+                    $this->insertItem($this->db->pdo(), $mainId, $itemUserId, $salesRefno, $salesDate, $item);
+                }
+            }
+
+            $auditUserId = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
+            (new AuditTrailWriter($this->db->pdo()))->write($mainId, $auditUserId, 'Sales Order', 'Update', $salesRefno);
+
+            $trail->close();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return $this->getSalesOrder($mainId, $salesRefno);
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     public function cancelSalesOrder(int $mainId, string $salesRefno, string $reason = ''): bool
     {
-        $stmt = $this->db->pdo()->prepare(
-            'UPDATE tbltransaction
-             SET lcancel = 1, lsubmitstat = "Cancelled", ltransaction_status = "Cancelled", lcancel_reason = :reason
-             WHERE lmain_id = :lmain_id
-               AND lrefno = :lrefno'
-        );
-        $stmt->execute([
-            'reason' => trim($reason),
-            'lmain_id' => (string) $mainId,
-            'lrefno' => $salesRefno,
-        ]);
-
-        if ($stmt->rowCount() <= 0) {
-            return false;
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
         }
+        try {
+            $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('sales_order', $salesRefno);
+            $stmt = $this->db->pdo()->prepare(
+                'UPDATE tbltransaction
+                 SET lcancel = 1, lsubmitstat = "Cancelled", ltransaction_status = "Cancelled", lcancel_reason = :reason
+                 WHERE lmain_id = :lmain_id
+                   AND lrefno = :lrefno'
+            );
+            $stmt->execute([
+                'reason' => trim($reason),
+                'lmain_id' => (string) $mainId,
+                'lrefno' => $salesRefno,
+            ]);
 
-        $this->syncInquiryOnSalesCancel($mainId, $salesRefno);
-        return true;
+            if ($stmt->rowCount() <= 0) {
+                if ($ownsTransaction) {
+                    $pdo->commit();
+                }
+                return false;
+            }
+
+            $this->syncInquiryOnSalesCancel($mainId, $salesRefno);
+            $trail->close($reason);
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return true;
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     public function addItem(int $mainId, int $userId, string $salesRefno, array $payload): array
@@ -805,16 +859,34 @@ SQL;
             $this->assertInvoiceItemLimit($customer, [...(array) ($so['items'] ?? []), $payload]);
         }
 
-        $salesDate = (string) ($so['order']['sales_date'] ?? date('Y-m-d'));
-        $this->insertItem($this->db->pdo(), $mainId, $userId, $salesRefno, $salesDate, $payload);
-        $itemId = (int) $this->db->pdo()->lastInsertId();
-
-        $item = $this->getItemById($mainId, $itemId);
-        if ($item === null) {
-            throw new RuntimeException('Unable to load created sales order item');
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
         }
+        try {
+            $trail = (new DiscountTrail($this->db, $mainId, $userId))->watch('sales_order', $salesRefno);
+            $salesDate = (string) ($so['order']['sales_date'] ?? date('Y-m-d'));
+            $this->insertItem($this->db->pdo(), $mainId, $userId, $salesRefno, $salesDate, $payload);
+            $itemId = (int) $this->db->pdo()->lastInsertId();
 
-        return $item;
+            $item = $this->getItemById($mainId, $itemId);
+            if ($item === null) {
+                throw new RuntimeException('Unable to load created sales order item');
+            }
+
+            $trail->close();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return $item;
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     /**
@@ -868,11 +940,29 @@ SQL;
             return $existing;
         }
 
-        $sql = 'UPDATE tbltransaction_item SET ' . implode(', ', $fields) . ' WHERE lid = :item_id';
-        $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute($params);
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('sales_order', (string) ($existing['sales_refno'] ?? ''));
+            $sql = 'UPDATE tbltransaction_item SET ' . implode(', ', $fields) . ' WHERE lid = :item_id';
+            $stmt = $this->db->pdo()->prepare($sql);
+            $stmt->execute($params);
 
-        return $this->getItemById($mainId, $itemId);
+            $trail->close();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return $this->getItemById($mainId, $itemId);
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     public function deleteItem(int $mainId, int $itemId): bool
@@ -887,9 +977,27 @@ SQL;
         }
         $this->assertDirectSalesOrderItemEditingAllowed($salesOrder);
 
-        $stmt = $this->db->pdo()->prepare('DELETE FROM tbltransaction_item WHERE lid = :item_id');
-        $stmt->execute(['item_id' => $itemId]);
-        return $stmt->rowCount() > 0;
+        $pdo = $this->db->pdo();
+        (new VipDocumentDiscountRepository($this->db))->ensureTable();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $trail = (new DiscountTrail($this->db, $mainId, 0))->watch('sales_order', (string) ($existing['sales_refno'] ?? ''));
+            $stmt = $this->db->pdo()->prepare('DELETE FROM tbltransaction_item WHERE lid = :item_id');
+            $stmt->execute(['item_id' => $itemId]);
+            $trail->close();
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+            return $stmt->rowCount() > 0;
+        } catch (\Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     /**
@@ -897,7 +1005,7 @@ SQL;
      */
     public function applyAction(int $mainId, string $salesRefno, string $action, array $payload = []): ?array
     {
-        if (!in_array(strtolower(trim($action)), ['unpost', 'cancel', 'cancel_so', 'cancelled', 'canceled'], true)) {
+        if (!in_array(strtolower(trim($action)), ['submit', 'submitsales', 'approve', 'approvesales', 'unpost', 'cancel', 'cancel_so', 'cancelled', 'canceled'], true)) {
             return $this->applyActionLocked($mainId, $salesRefno, $action, $payload);
         }
 
@@ -912,7 +1020,12 @@ SQL;
                 if ($ownsTransaction) $pdo->commit();
                 return null;
             }
+            $trail = (new DiscountTrail($this->db, $mainId, (int) ($payload['user_id'] ?? 0)))->watch('sales_order', $salesRefno);
             $result = $this->applyActionLocked($mainId, $salesRefno, $action, $payload);
+            $trail->close((string) ($payload['reason'] ?? ''));
+            if ($result !== null) {
+                $result['order']['discount_remarks'] = DiscountTrail::remarksOf($this->db, $mainId, 'sales_order', $salesRefno);
+            }
             if ($ownsTransaction) $pdo->commit();
             return $result;
         } catch (\Throwable $error) {

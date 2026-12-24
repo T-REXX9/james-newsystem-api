@@ -30,6 +30,8 @@ $vipDocumentRef = "MERGE-VIP-{$stamp}";
 $customerLogNote = "Merge integration {$stamp}";
 $idempotencyKey = "merge-integration-{$stamp}";
 $mergeId = null;
+$facebookPsid = '99' . random_int(1000000000, 9999999999);
+(new App\Repositories\MessengerInboxRepository($db))->ensureTables();
 
 $assert = static function (bool $condition, string $label): void {
     if (!$condition) {
@@ -68,6 +70,8 @@ try {
             'price_group' => 'Retail',
         ]);
     }
+    $pdo->prepare("INSERT INTO messenger_conversations (page_id, psid, customer_name, customer_id, created_at) VALUES ('1', :psid, 'Merge Test', :customer_id, UTC_TIMESTAMP())")
+        ->execute(['psid' => $facebookPsid, 'customer_id' => $duplicate]);
     // Details only the duplicate has, and a star only the duplicate has.
     $pdo->prepare('UPDATE tblpatient SET lmobile = :mobile, ltin = :tin, lsince = \'2020-05-01\' WHERE lmain_id = :main_id AND lsessionid = :session_id')
         ->execute(['mobile' => '09170001234', 'tin' => '999-888-777-000', 'main_id' => $mainId, 'session_id' => $duplicate]);
@@ -272,7 +276,11 @@ try {
     $secondMergeId = (int) $service->execute($mainId, $survivor, $duplicate, "Merged {$stamp}", 'Integration test merge', 'MERGE CUSTOMER RECORDS', $secondKey, 1)['merge_id'];
     $redirect->execute(['main_id' => $mainId, 'old_id' => $duplicate]);
     $assert($redirect->fetchColumn() === $survivor, 'the second merge keeps a single redirect to the survivor');
+    $facebookLink = $pdo->prepare('SELECT customer_id FROM messenger_conversations WHERE psid = :psid');
+    $facebookLink->execute(['psid' => $facebookPsid]);
+    $assert($facebookLink->fetchColumn() === $survivor, 'the linked Facebook profile follows the surviving customer');
 } finally {
+    $pdo->prepare('DELETE FROM messenger_conversations WHERE psid = :psid')->execute(['psid' => $facebookPsid]);
     foreach (array_filter([$secondMergeId ?? null]) as $extraMergeId) {
         $pdo->prepare('DELETE FROM tblaudit_trail WHERE lmain_id = :main_id AND lrefno = :refno')->execute(['main_id' => $mainId, 'refno' => 'merge:' . $extraMergeId]);
         $pdo->prepare('DELETE FROM customer_merge_transfer_log WHERE merge_id = :merge_id')->execute(['merge_id' => $extraMergeId]);

@@ -7,6 +7,7 @@ namespace App\Repositories;
 use App\Database;
 use App\Support\Exceptions\HttpException;
 use App\Support\CustomerLedgerCalculator;
+use App\Support\DiscountTrail;
 use PDO;
 
 final class ContactsRepository
@@ -196,37 +197,47 @@ VALUES
  :sales_person, :email, :phone, :mobile, :status)
 SQL;
 
-        $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute([
-            'main_id' => $mainId,
-            'encoded_by' => $userId,
-            'session_id' => $sessionId,
-            'company' => (string) ($data['company'] ?? ''),
-            'address' => (string) ($data['address'] ?? ''),
-            'delivery_address' => (string) ($data['deliveryAddress'] ?? $data['address'] ?? ''),
-            'province' => (string) ($data['province'] ?? ''),
-            'city' => (string) ($data['city'] ?? ''),
-            'area' => (string) ($data['area'] ?? ''),
-            'tin' => (string) ($data['tin'] ?? ''),
-            'business_line' => (string) ($data['businessLine'] ?? ''),
-            'terms' => (string) ($data['terms'] ?? ''),
-            'transaction_type' => (string) ($data['transactionType'] ?? 'Order Slip'),
-            'vat_type' => (string) ($data['vatType'] ?? 'Zero-Rated'),
-            'vat_percent' => isset($data['vatPercentage']) ? (float) $data['vatPercentage'] : 0.12,
-            'dealer_since' => $this->normalizeDateNullable((string) ($data['dealershipSince'] ?? '')),
-            'dealer_quota' => isset($data['dealershipQuota']) ? (float) $data['dealershipQuota'] : 0,
-            'credit' => isset($data['creditLimit']) ? (float) $data['creditLimit'] : 0,
-            'notes' => (string) ($data['comment'] ?? ''),
-            'debt_type' => (string) ($data['debtType'] ?? ''),
-            'price_group' => (string) ($data['dealershipTerms'] ?? ''),
-            'sales_person' => (string) ($data['salesPerson'] ?? ''),
-            'email' => (string) ($data['email'] ?? ''),
-            'phone' => (string) ($data['phone'] ?? ''),
-            'mobile' => (string) ($data['mobile'] ?? ''),
-            'status' => isset($data['status']) ? (int) $data['status'] : 1,
-        ]);
-        $createdAtStmt = $this->db->pdo()->prepare('INSERT INTO tblpatient_created_at (lmain_id, lsessionid, created_at) VALUES (:main_id, :session_id, :created_at) ON DUPLICATE KEY UPDATE created_at = VALUES(created_at)');
-        $createdAtStmt->execute(['main_id' => $mainId, 'session_id' => $sessionId, 'created_at' => $createdAt]);
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute([
+                'main_id' => $mainId,
+                'encoded_by' => $userId,
+                'session_id' => $sessionId,
+                'company' => (string) ($data['company'] ?? ''),
+                'address' => (string) ($data['address'] ?? ''),
+                'delivery_address' => (string) ($data['deliveryAddress'] ?? $data['address'] ?? ''),
+                'province' => (string) ($data['province'] ?? ''),
+                'city' => (string) ($data['city'] ?? ''),
+                'area' => (string) ($data['area'] ?? ''),
+                'tin' => (string) ($data['tin'] ?? ''),
+                'business_line' => (string) ($data['businessLine'] ?? ''),
+                'terms' => (string) ($data['terms'] ?? ''),
+                'transaction_type' => (string) ($data['transactionType'] ?? 'Order Slip'),
+                'vat_type' => (string) ($data['vatType'] ?? 'Zero-Rated'),
+                'vat_percent' => isset($data['vatPercentage']) ? (float) $data['vatPercentage'] : 0.12,
+                'dealer_since' => $this->normalizeDateNullable((string) ($data['dealershipSince'] ?? '')),
+                'dealer_quota' => isset($data['dealershipQuota']) ? (float) $data['dealershipQuota'] : 0,
+                'credit' => isset($data['creditLimit']) ? (float) $data['creditLimit'] : 0,
+                'notes' => (string) ($data['comment'] ?? ''),
+                'debt_type' => (string) ($data['debtType'] ?? ''),
+                'price_group' => (string) ($data['dealershipTerms'] ?? ''),
+                'sales_person' => (string) ($data['salesPerson'] ?? ''),
+                'email' => (string) ($data['email'] ?? ''),
+                'phone' => (string) ($data['phone'] ?? ''),
+                'mobile' => (string) ($data['mobile'] ?? ''),
+                'status' => isset($data['status']) ? (int) $data['status'] : 1,
+            ]);
+            $createdAtStmt = $pdo->prepare('INSERT INTO tblpatient_created_at (lmain_id, lsessionid, created_at) VALUES (:main_id, :session_id, :created_at) ON DUPLICATE KEY UPDATE created_at = VALUES(created_at)');
+            $createdAtStmt->execute(['main_id' => $mainId, 'session_id' => $sessionId, 'created_at' => $createdAt]);
+            $trail = new DiscountTrail($this->db, $mainId, $userId);
+            $trail->customerCodesChanged(null, $trail->customerCodes($sessionId));
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
 
         // Return created contact
         return $this->show($mainId, $sessionId) ?? ['id' => $sessionId];
@@ -283,8 +294,19 @@ SQL;
         }
 
         $sql = 'UPDATE tblpatient SET ' . implode(', ', $setClause) . ' WHERE lmain_id = :main_id AND CAST(lsessionid AS CHAR) = :id';
-        $stmt = $this->db->pdo()->prepare($sql);
-        $stmt->execute($params);
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $trail = new DiscountTrail($this->db, $mainId);
+            $codes = $trail->customerCodes($contactId);
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
+            $trail->customerCodesChanged($codes, $trail->customerCodes($contactId));
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
     }
 
     /**

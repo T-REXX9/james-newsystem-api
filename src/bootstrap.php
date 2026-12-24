@@ -306,6 +306,7 @@ require __DIR__ . '/Services/FacebookConnectionStore.php';
 require __DIR__ . '/Services/MessengerWebhookEventLog.php';
 require __DIR__ . '/Services/MessengerGraphClient.php';
 require __DIR__ . '/Services/MessengerEventIngestor.php';
+require __DIR__ . '/Services/MessengerHistoryImporter.php';
 require __DIR__ . '/Repositories/MessengerInboxRepository.php';
 require __DIR__ . '/Services/GoogleDriveBackupClient.php';
 
@@ -517,6 +518,10 @@ function app_router(): Router
         new MessengerGraphClient($facebookConnectionStore)
     );
     $googleDriveBackupClient = new GoogleDriveBackupClient($googleDriveBackupStore);
+    $messengerHistoryImporter = new App\Services\MessengerHistoryImporter(
+        $messengerInboxRepository,
+        new MessengerGraphClient($facebookConnectionStore)
+    );
     $automaticBackupRunner = new AutomaticBackupRunner(
         $automaticBackupStore,
         $databaseBackupService->databaseName(),
@@ -1649,11 +1654,37 @@ function app_router(): Router
     // Messenger webhook callback (public: Meta calls it; GET checks the Verify Token, POST checks the App Secret signature)
     $router->get('/api/v1/webhooks/messenger', [$messengerWebhookController, 'verify']);
     $router->post('/api/v1/webhooks/messenger', [$messengerWebhookController, 'receive']);
-    // Messenger Inbox (System Access page "Messenger Inbox": view to read, add to reply)
-    $router->get('/api/v1/messenger/conversations', $requireActionAuth([$messengerInboxController, 'conversations'], 'Messenger Inbox', 'view'));
-    $router->get('/api/v1/messenger/conversations/{conversationId}/messages', $requireActionAuth([$messengerInboxController, 'messages'], 'Messenger Inbox', 'view'));
-    $router->post('/api/v1/messenger/conversations/{conversationId}/messages', $requireActionAuth([$messengerInboxController, 'send'], 'Messenger Inbox', 'add'));
-    $router->post('/api/v1/messenger/conversations/{conversationId}/read', $requireActionAuth([$messengerInboxController, 'markRead'], 'Messenger Inbox', 'view'));
+    // Messenger Inbox (System Access page "Messenger Inbox": view to read, add to reply).
+    // Actions default to allowed for unconfigured pages, so the page grant is checked too.
+    $requireMessengerAuth = static function (callable $handler, string $action) use ($requireActionAuth, $authRepo): callable {
+        return $requireActionAuth(static function (array $params = [], array $query = [], array $body = []) use ($handler, $authRepo): array {
+            $claims = is_array($body['__auth_claims'] ?? null) ? $body['__auth_claims'] : [];
+            if ((string) ($claims['user_type'] ?? '') !== '1'
+                && !$authRepo->hasPageGrant((int) ($claims['sub'] ?? 0), 'communication-messenger-inbox', 'communication')) {
+                throw new HttpException(403, 'Management has not given this account access to the Messenger Inbox.');
+            }
+            return $handler($params, $query, $body);
+        }, 'Messenger Inbox', $action);
+    };
+    $router->get('/api/v1/messenger/conversations', $requireMessengerAuth([$messengerInboxController, 'conversations'], 'view'));
+    $router->get('/api/v1/messenger/conversations/{conversationId}/messages', $requireMessengerAuth([$messengerInboxController, 'messages'], 'view'));
+    $router->post('/api/v1/messenger/conversations/{conversationId}/messages', $requireMessengerAuth([$messengerInboxController, 'send'], 'add'));
+    $router->post('/api/v1/messenger/conversations/{conversationId}/read', $requireMessengerAuth([$messengerInboxController, 'markRead'], 'view'));
+    // Customer Database "Facebook profile": needs the inbox grant (it shows Messenger names and messages) plus the customer right.
+    $requireFacebookProfileAuth = static function (callable $handler, string $action) use ($requireMessengerAuth, $permissionMiddleware): callable {
+        return $requireMessengerAuth(static function (array $params = [], array $query = [], array $body = []) use ($handler, $action, $permissionMiddleware): array {
+            $permissionMiddleware->assertActionPermission(is_array($body['__auth_claims'] ?? null) ? $body['__auth_claims'] : [], $action, 'Customer Data');
+            return $handler($params, $query, $body);
+        }, 'view');
+    };
+    $router->get('/api/v1/messenger/customers/{sessionId}/profiles', $requireFacebookProfileAuth([$messengerInboxController, 'customerProfiles'], 'view'));
+    $router->post('/api/v1/messenger/customers/{sessionId}/profiles', $requireFacebookProfileAuth([$messengerInboxController, 'linkCustomer'], 'edit'));
+    $router->delete('/api/v1/messenger/customers/{sessionId}/profiles/{conversationId}', $requireFacebookProfileAuth([$messengerInboxController, 'unlinkCustomer'], 'edit'));
+    // Import past conversations (Master User only; read-only toward Facebook)
+    $router->get('/api/v1/messenger/import', $requireMasterUser(static fn (): array => ['import' => $messengerHistoryImporter->status()]));
+    $router->post('/api/v1/messenger/import/step', $requireMasterUser(static fn (array $params = [], array $query = [], array $body = []): array => [
+        'import' => $messengerHistoryImporter->step((int) ($body['main_id'] ?? 0), (int) ($body['__auth_claims']['sub'] ?? 0)),
+    ]));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads', $requireMasterUser([$serverMaintenanceController, 'createCorporateDumpUpload']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/chunks', $requireMasterUser([$serverMaintenanceController, 'appendCorporateDumpChunk']));
     $router->post('/api/v1/server-maintenance/corporate-dump/uploads/{uploadId}/import', $requireMasterUser([$serverMaintenanceController, 'importCorporateDumpUpload']));
