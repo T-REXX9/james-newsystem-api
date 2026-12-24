@@ -858,7 +858,7 @@ SQL;
 
         $sessionId = trim((string) ($payload['session_id'] ?? ''));
         if ($sessionId === '') {
-            $sessionId = $this->generateSessionId($mainId);
+            $sessionId = $this->newSessionId($mainId);
         }
 
         $pdo = $this->db->pdo();
@@ -2535,9 +2535,26 @@ SQL;
         return (int) $pdo->lastInsertId();
     }
 
-    private function generateSessionId(int $mainId): string
+    /** An ID for a new customer that no other customer has, including deleted ones. */
+    public function newSessionId(int $mainId): string
     {
-        return (string) random_int(10, 15) . date('YmdHis') . (string) random_int(1, 10000) . (string) $mainId;
+        return $this->firstUnusedSessionId(
+            static fn(): string => (string) random_int(10, 15) . date('YmdHis') . (string) random_int(1, 10000) . (string) $mainId
+        );
+    }
+
+    /** @param callable(): string $candidate */
+    private function firstUnusedSessionId(callable $candidate): string
+    {
+        $taken = $this->db->pdo()->prepare('SELECT 1 FROM tblpatient WHERE lsessionid = :session_id LIMIT 1');
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            $sessionId = $candidate();
+            $taken->execute(['session_id' => $sessionId]);
+            if ($taken->fetchColumn() === false) {
+                return $sessionId;
+            }
+        }
+        throw new RuntimeException('Could not create a customer ID. Please try again.');
     }
 
     private function normalizeCustomerTin(string $tin): string

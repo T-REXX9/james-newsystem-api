@@ -179,7 +179,7 @@ SQL;
 
         $sessionId = trim((string) ($data['sessionId'] ?? $data['id'] ?? ''));
         if ($sessionId === '') {
-            $sessionId = $this->generateSessionId($mainId);
+            $sessionId = (new CustomerDatabaseRepository($this->db))->newSessionId($mainId);
         }
         $createdAt = date('Y-m-d H:i:s');
 
@@ -351,16 +351,6 @@ SQL;
         $sql = 'UPDATE tblpatient SET ' . implode(', ', $setClause) . ' WHERE lmain_id = :main_id AND CAST(lsessionid AS CHAR) IN (' . implode(', ', $placeholders) . ')';
         $stmt = $this->db->pdo()->prepare($sql);
         $stmt->execute($params);
-    }
-
-    private function generateSessionId(int $mainId): string
-    {
-        return sprintf(
-            '%s%s%s',
-            date('YmdHis'),
-            str_pad((string) mt_rand(0, 999), 3, '0', STR_PAD_LEFT),
-            str_pad((string) $mainId, 3, '0', STR_PAD_LEFT)
-        );
     }
 
     private function normalizeDateNullable(string $value): ?string
